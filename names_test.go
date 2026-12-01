@@ -202,7 +202,7 @@ func TestApp_RefusesAnythingButANameAndAPath(t *testing.T) {
 func TestCacheSocket_SchemeFollowsTheClientsURL(t *testing.T) {
 	cases := map[string]string{
 		"http://core.test:9090":        "ws://core.test:9090/apps/cache/ws/my%20cache",
-		"https://kerabat.example/":     "wss://kerabat.example/apps/cache/ws/my%20cache",
+		"https://rivera.example/":      "wss://rivera.example/apps/cache/ws/my%20cache",
 		"https://tunnel.example/base/": "wss://tunnel.example/base/apps/cache/ws/my%20cache",
 	}
 	for base, want := range cases {
