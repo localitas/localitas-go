@@ -252,7 +252,7 @@ func Example_durablePubSub_broadcast() {
 	})
 
 	// Publish events
-	notifications.Publish(ctx, `{"type":"file.uploaded","user":"didip","file":"photo.jpg"}`)
+	notifications.Publish(ctx, `{"type":"file.uploaded","user":"alex","file":"photo.jpg"}`)
 	notifications.Publish(ctx, `{"type":"user.login","user":"alice"}`)
 
 	// Broadcast read: each consumer sees ALL messages
