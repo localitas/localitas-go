@@ -134,6 +134,41 @@ func TestAuthMiddleware_RejectsTokenWithoutUser(t *testing.T) {
 	}
 }
 
+// Core forwards the system caller (the node itself, no person: Homebase,
+// the CLI, this Mac's apps holding the node's token) as a signed token with
+// "sys": it reaches the handler as the system caller, admin and no user. A
+// forged one is refused like any other.
+func TestAuthMiddleware_AdmitsTheSystemCaller(t *testing.T) {
+	var system bool
+	var user string
+	var scope Scope
+	handler := AuthMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		system, user, scope = IsSystemCaller(r.Context()), GetUserID(r.Context()), GetScope(r.Context())
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Authorization", "Bearer "+signTestToken(TokenInfo{System: true, Permission: "admin"}))
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("the system caller: %d %s", w.Code, w.Body.String())
+	}
+	if !system || user != "" || scope != ScopeAdmin {
+		t.Fatalf("handler saw system=%v user=%q scope=%q; want the system caller, admin, no user", system, user, scope)
+	}
+
+	forged := signEd25519(make([]byte, 32), TokenInfo{System: true, Permission: "admin", ExpiresAt: time.Now().Add(time.Minute).Unix()})
+	req = httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Authorization", "Bearer "+forged)
+	w = httptest.NewRecorder()
+	AuthMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("a forged system token reached the handler")
+	})).ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("forged system token: %d, want 401", w.Code)
+	}
+}
+
 func TestAuthMiddleware_RejectsNoToken(t *testing.T) {
 	handler := AuthMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
