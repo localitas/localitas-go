@@ -29,6 +29,8 @@ type TokenInfo struct {
 	MaxExpiry  int64  `json:"max,omitempty"`
 	KeyID      string `json:"kid,omitempty"`
 	Audience   string `json:"aud,omitempty"`
+	// System is the system caller: the node itself, no person.
+	System bool `json:"sys,omitempty"`
 }
 
 const (

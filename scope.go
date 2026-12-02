@@ -23,7 +23,17 @@ const (
 	ctxEmail      contextKey = "user_email"
 	ctxName       contextKey = "user_name"
 	ctxPermission contextKey = "user_permission"
+	ctxSystem     contextKey = "system_caller"
 )
+
+// IsSystemCaller reports whether the request comes from the system caller:
+// the node itself (core's own work, Homebase, the CLI, this Mac's apps
+// holding the node's token), with admin scope and no person. A handler that
+// acts for a person refuses it (GetUserID is "").
+func IsSystemCaller(ctx context.Context) bool {
+	v, _ := ctx.Value(ctxSystem).(bool)
+	return v
+}
 
 func scopeRank(s Scope) int {
 	switch s {
@@ -85,6 +95,12 @@ func AuthMiddleware(next http.Handler) http.Handler {
 		claims, err := ParseBearerToken(token)
 		if err != nil {
 			http.Error(w, `{"error":"invalid token"}`, http.StatusUnauthorized)
+			return
+		}
+		if claims.System {
+			ctx := context.WithValue(r.Context(), ctxSystem, true)
+			ctx = context.WithValue(ctx, ctxPermission, ScopeAdmin)
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 		if claims.UserID == "" {

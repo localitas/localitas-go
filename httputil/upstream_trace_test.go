@@ -106,7 +106,12 @@ func TestUpstreamTrace_ARequestWrittenButNeverAnsweredIsNamed(t *testing.T) {
 
 // A name that does not resolve is named with the resolver's error.
 func TestUpstreamTrace_ANameThatDoesNotResolveIsNamed(t *testing.T) {
-	_, err := traced.Get(context.Background(), "geocoding", "https://nosuch.invalid/search")
+	// The host's resolver answers for .invalid, at the speed of its upstream
+	// when the answer is not cached: a try waits for that answer, so the
+	// failure is named, not taken for a stall.
+	up := traced
+	up.AttemptTimeout = 10 * time.Second
+	_, err := up.Get(context.Background(), "geocoding", "https://nosuch.invalid/search")
 	ue := upstreamErr(t, err)
 	wantTries(t, ue, 3, "geocoding: 3 tries failed: #1 new conn: dns failed after ", "nosuch.invalid")
 	if ue.Tries[0].DNS.Err == nil || ue.Tries[0].Connect.Began {
