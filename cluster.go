@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"net/http"
+	"time"
 )
 
 // ForceActiveStatus is whether the node asked may force itself active: only
@@ -14,6 +15,26 @@ type ForceActiveStatus struct {
 	FailoverEpoch uint64   `json:"failover_epoch"`
 	Shards        int      `json:"shards"`
 	DownVoters    []string `json:"down_voters,omitempty"`
+	// Loss says what forcing the node active would lose, as far as the node
+	// can know; set when the flip is allowed.
+	Loss *ForcedFlipLoss `json:"loss,omitempty"`
+}
+
+// ForcedFlipLoss is what a node knows of what it lacks: it has everything
+// only up to when it last heard from each shard's leader.
+type ForcedFlipLoss struct {
+	// Started is when the node's process started: it has heard from no
+	// leader before then.
+	Started time.Time `json:"started"`
+	// LastContact is when the node last heard from the leader of the shard
+	// it has gone longest without hearing from; nil when there is a shard
+	// whose leader it has not heard from since it started.
+	LastContact *time.Time `json:"last_contact,omitempty"`
+	// MissingEntries counts the entries leaders had reported committed that
+	// never reached the node's log.
+	MissingEntries uint64 `json:"missing_entries"`
+	// Summary says it in a sentence.
+	Summary string `json:"summary"`
 }
 
 // ForceActiveResult reports a forced flip under way: the node restarts as

@@ -47,6 +47,9 @@ func forceActive(args []string) {
 		os.Exit(1)
 	}
 	fmt.Printf("Not answering: %s.\n", strings.Join(st.DownVoters, ", "))
+	if st.Loss != nil {
+		fmt.Println(st.Loss.Summary)
+	}
 	if !accept {
 		fmt.Println("Run again with --accept-loss to make this node the active, losing whatever those nodes committed but never sent here.")
 		return
