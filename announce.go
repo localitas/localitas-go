@@ -24,7 +24,7 @@ type Announcement struct {
 // Announce registers the app serving on ln with core, so core proxies to it
 // and runs its jobs. The app tells core only where it is
 // (http://localhost:<port>); core reads the rest from its health.json,
-// cron.json and public-paths.json. Announce returns at once and, in the
+// cron.json, events.json and public-paths.json. Announce returns at once and, in the
 // background, waits until core is ready (WaitReady) and registers the app
 // once, since core reads the app while registering it: call it before
 // serving. A registration core answers 503 (not ready: it restarted) waits
