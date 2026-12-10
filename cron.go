@@ -16,7 +16,15 @@ type CronSpec struct {
 // core's defaults (method POST, timeout 30s, 3 attempts with exponential
 // backoff, no notification).
 type CronJob struct {
-	ID          string            `json:"id"`
+	ID string `json:"id"`
+	// Name is what the cluster's roles know the job by: lowercase letters,
+	// digits, "-", "_" and ".", one job of that name per app. An admin's
+	// role names the jobs that may take it ("sync*"); a job without a name
+	// takes only roles that list no jobs.
+	Name string `json:"name,omitempty"`
+	// Tags group jobs for roles: a role listing tags takes the jobs that
+	// carry at least one of them.
+	Tags        []string          `json:"tags,omitempty"`
 	Path        string            `json:"path"`
 	Schedule    string            `json:"schedule"`
 	Description string            `json:"description,omitempty"`
