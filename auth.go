@@ -130,13 +130,20 @@ func systemToken() string {
 	return DefaultToken()
 }
 
-// IsSystemRequest reports whether r carries the API token core gave the app,
-// i.e. comes from core itself (scheduled jobs, event deliveries) rather than
-// from a user.
+// IsSystemRequest reports whether r comes from core itself (scheduled jobs,
+// event deliveries) rather than from a user: it carries an identity core
+// signed for the system caller, or, from a core that hands its apps its
+// own token, that token.
 func IsSystemRequest(r *http.Request) bool {
-	want := systemToken()
 	got := TokenFromRequest(r)
-	return want != "" && got != "" && hmac.Equal([]byte(got), []byte(want))
+	if got == "" {
+		return false
+	}
+	if want := systemToken(); want != "" && hmac.Equal([]byte(got), []byte(want)) {
+		return true
+	}
+	claims, err := ParseBearerToken(got)
+	return err == nil && claims.System
 }
 
 // RequireSystem admits only requests from core itself (see
