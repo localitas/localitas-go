@@ -846,9 +846,20 @@ type CreateNotificationRequest struct {
 	Level   string `json:"level"`
 	Title   string `json:"title"`
 	Message string `json:"message"`
+	// To names whose inbox the notification is for. A person's token may
+	// leave it out: it goes to their own inbox. The node's own token has no
+	// inbox and must name one.
+	To *NotificationRecipient `json:"to,omitempty"`
 }
 
-// CreateNotification creates a notification for the authenticated user.
+// NotificationRecipient is one of: a person, or everyone who is an admin.
+type NotificationRecipient struct {
+	UserID string `json:"user_id,omitempty"`
+	Admins bool   `json:"admins,omitempty"`
+}
+
+// CreateNotification creates a notification in the caller's inbox, or in
+// the inbox req.To names.
 func (c *Client) CreateNotification(ctx context.Context, req CreateNotificationRequest) error {
 	return c.do(ctx, "POST", "/api/notifications", req, nil)
 }
