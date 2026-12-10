@@ -73,7 +73,7 @@ func TestParseBearerToken_VerifiesCoreEd25519Token(t *testing.T) {
 	}
 }
 
-func TestParseBearerToken_RejectsExpiredAndFutureTokens(t *testing.T) {
+func TestParseBearerToken_RejectsExpiredTokens(t *testing.T) {
 	now := identityT0
 	atTime(t, &now)
 	withPublicKeys(t, goldenEd25519PublicKey)
@@ -86,9 +86,47 @@ func TestParseBearerToken_RejectsExpiredAndFutureTokens(t *testing.T) {
 	if _, err := ParseBearerToken(goldenEd25519Token); !errors.Is(err, ErrTokenExpired) {
 		t.Fatalf("past exp+skew: got %v, want ErrTokenExpired", err)
 	}
-	now = identityT0.Add(-121 * time.Second)
-	if _, err := ParseBearerToken(goldenEd25519Token); !errors.Is(err, ErrTokenNotYetValid) {
-		t.Fatalf("iat beyond skew ahead: got %v, want ErrTokenNotYetValid", err)
+}
+
+// An app whose clock is behind core's takes core's token. A container's
+// clock stops while its Mac sleeps and is behind for a while after it
+// wakes: a token core minted a moment ago then looks issued in the future,
+// by as long as the Mac slept. It is core's token all the same, signed
+// with core's key, and the jobs core runs right after the wake must reach
+// the app. Only its expiry ends a token.
+func TestParseBearerToken_AnAppWhoseClockIsBehindTakesCoresToken(t *testing.T) {
+	now := identityT0
+	atTime(t, &now)
+	withPublicKeys(t, goldenEd25519PublicKey)
+	for _, behind := range []time.Duration{121 * time.Second, 15 * time.Minute, 9 * time.Hour} {
+		now = identityT0.Add(-behind)
+		got, err := ParseBearerToken(goldenEd25519Token)
+		if err != nil {
+			t.Fatalf("an app whose clock is %s behind refuses core's token: %v", behind, err)
+		}
+		if got.UserID != "u1" {
+			t.Fatalf("an app whose clock is %s behind reads %+v", behind, got)
+		}
+	}
+}
+
+// Core's call to an app's job carries a token of that run. An app whose
+// clock is behind takes it as core's call.
+func TestIsSystemRequest_AnAppWhoseClockIsBehindTakesCoresCall(t *testing.T) {
+	now := identityT0
+	atTime(t, &now)
+	seed := make([]byte, ed25519.SeedSize)
+	seed[0] = 9
+	withPublicKeys(t, base64.RawURLEncoding.EncodeToString(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)))
+	info := freshInfo(now, 15*time.Minute)
+	info.UserID, info.Email, info.System, info.Permission = "", "", true, "admin"
+	token := signEd25519(seed, info)
+
+	now = identityT0.Add(-20 * time.Minute)
+	req := httptest.NewRequest(http.MethodPost, "/api/sync", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	if !IsSystemRequest(req) {
+		t.Fatal("an app whose clock is 20 minutes behind refuses core's call to its job")
 	}
 }
 
