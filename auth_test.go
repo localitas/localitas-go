@@ -156,6 +156,8 @@ func TestRequireSystem_AdmitsOnlyCoresToken(t *testing.T) {
 		want       int
 	}{
 		{"core's token", "Bearer " + testAPIToken, http.StatusOK},
+		{"core's signed identity", "Bearer " + signTestToken(TokenInfo{System: true}), http.StatusOK},
+		{"core's signed identity, signed by someone else", "Bearer " + signEd25519(make([]byte, 32), TokenInfo{System: true, IssuedAt: identityNow().Unix(), ExpiresAt: identityNow().Add(time.Minute).Unix()}), http.StatusForbidden},
 		{"a user's identity", "Bearer " + signTestToken(TokenInfo{UserID: "alice", Permission: "admin"}), http.StatusForbidden},
 		{"another token", "Bearer lt_someone_else", http.StatusForbidden},
 		{"none", "", http.StatusForbidden},
