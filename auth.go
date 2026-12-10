@@ -44,12 +44,11 @@ const (
 )
 
 var (
-	ErrUnsignedToken    = errors.New("identity token is not signed")
-	ErrBadSignature     = errors.New("identity token signature does not verify")
-	ErrNoIdentityKey    = errors.New("no identity key: set LOCALITAS_IDENTITY_PUBLIC_KEY")
-	ErrTokenExpired     = errors.New("identity token expired")
-	ErrTokenNotYetValid = errors.New("identity token issued in the future")
-	ErrLegacyToken      = errors.New("legacy identity tokens are no longer accepted")
+	ErrUnsignedToken = errors.New("identity token is not signed")
+	ErrBadSignature  = errors.New("identity token signature does not verify")
+	ErrNoIdentityKey = errors.New("no identity key: set LOCALITAS_IDENTITY_PUBLIC_KEY")
+	ErrTokenExpired  = errors.New("identity token expired")
+	ErrLegacyToken   = errors.New("legacy identity tokens are no longer accepted")
 
 	// identityNow is the clock identity tokens are checked against.
 	identityNow = time.Now
@@ -224,8 +223,9 @@ func resolveIdentity() map[string]ed25519.PublicKey {
 // and returns its claims. Core signs with its Ed25519 key, whose public key
 // the app gets in LOCALITAS_IDENTITY_PUBLIC_KEY or from core. Unsigned,
 // tampered and wrong-key tokens are rejected, so a caller cannot claim to be
-// another user; so are tokens expired (beyond two minutes of clock skew) or
-// issued in the future. Legacy tokens — signed with anything but an Ed25519
+// another user; so are tokens expired (beyond two minutes of clock skew).
+// A token that looks issued in the future is taken: the app's clock may be
+// behind core's. Legacy tokens — signed with anything but an Ed25519
 // key, or without an expiry — are always refused: every app holds the API
 // token the old HMAC key was derived from, so it could forge them.
 func ParseBearerToken(token string) (TokenInfo, error) {
@@ -261,12 +261,11 @@ func ParseBearerToken(token string) (TokenInfo, error) {
 	if info.ExpiresAt == 0 {
 		return TokenInfo{}, ErrLegacyToken
 	}
-	now := identityNow().Unix()
-	switch {
-	case now > info.ExpiresAt+identityClockSkew:
+	// When a token was issued is no reason to refuse it: an app's clock
+	// can be behind core's (a container's stops while its Mac sleeps), and
+	// the token is core's all the same. Only its expiry ends it.
+	if identityNow().Unix() > info.ExpiresAt+identityClockSkew {
 		return TokenInfo{}, ErrTokenExpired
-	case info.IssuedAt > now+identityClockSkew:
-		return TokenInfo{}, ErrTokenNotYetValid
 	}
 	return info, nil
 }
