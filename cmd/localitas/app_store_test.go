@@ -121,6 +121,31 @@ func TestChangeRequest_RefusesWhatChangesNothingOrCannotBe(t *testing.T) {
 	}
 }
 
+func TestGiveNameRequest_NamesTheNameTheImageAndThePreview(t *testing.T) {
+	name, image, preview, err := giveNameRequest([]string{"weather", "--image", "ghcr.io/acme/weather:2", "--preview"})
+	if err != nil || name != "weather" || image != "ghcr.io/acme/weather:2" || !preview {
+		t.Fatalf("got %q %q preview=%v (%v)", name, image, preview, err)
+	}
+	if _, _, preview, err := giveNameRequest([]string{"weather", "--image", "weather:dev"}); err != nil || preview {
+		t.Fatalf("without --preview: preview=%v (%v)", preview, err)
+	}
+}
+
+func TestGiveNameRequest_RefusesWhatNamesNoMove(t *testing.T) {
+	for why, args := range map[string][]string{
+		"no name":           {"--image", "ghcr.io/acme/weather:2"},
+		"no image":          {"weather"},
+		"an empty image":    {"weather", "--image", ""},
+		"a flag it has not": {"weather", "--image", "x", "--force"},
+		"a stray word":      {"weather", "--image", "x", "now"},
+		"nothing":           {},
+	} {
+		if name, image, _, err := giveNameRequest(args); err == nil {
+			t.Errorf("%s: accepted as %q %q", why, name, image)
+		}
+	}
+}
+
 func TestAppStoreCommand_AnUnknownSubcommandIsAUsageError(t *testing.T) {
 	for _, args := range [][]string{nil, {"launch"}, {"show"}, {"start", "a", "b"}} {
 		if err := appStoreCommand(t.Context(), nil, args, strings.NewReader(""), os.Stdout); !errors.Is(err, errAppStoreUsage) {
