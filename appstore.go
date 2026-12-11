@@ -203,3 +203,82 @@ func (c *Client) AppStoreNodes(ctx context.Context) ([]AppStoreNode, error) {
 	}
 	return out.Nodes, nil
 }
+
+// AppNameMove is one time an admin gave a name to another app.
+type AppNameMove struct {
+	From        string    `json:"from,omitempty"`
+	FromUnknown bool      `json:"from_unknown,omitempty"`
+	To          string    `json:"to,omitempty"`
+	At          time.Time `json:"at"`
+	By          string    `json:"by,omitempty"`
+}
+
+// HeldAppName is a name an app holds in the cluster. Source is the
+// registry repository its app comes from, "" for an app with none; Moves
+// is each time the name was given to another app, oldest first.
+type HeldAppName struct {
+	Name      string        `json:"name"`
+	Publisher string        `json:"publisher,omitempty"`
+	Source    string        `json:"source,omitempty"`
+	ByHand    bool          `json:"by_hand"`
+	Unknown   bool          `json:"unknown,omitempty"`
+	ClaimedAt time.Time     `json:"claimed_at"`
+	ClaimedBy string        `json:"claimed_by,omitempty"`
+	Installed bool          `json:"installed"`
+	Moves     []AppNameMove `json:"moves"`
+}
+
+// HeldAppPublisher is a publisher prefix and the owner its apps come from.
+type HeldAppPublisher struct {
+	Publisher string `json:"publisher"`
+	Owner     string `json:"owner"`
+}
+
+// HeldAppNames is the names apps hold in the cluster. Kept is false while
+// a member runs a build from before names were kept.
+type HeldAppNames struct {
+	Kept       bool               `json:"kept"`
+	Names      []HeldAppName      `json:"names"`
+	Publishers []HeldAppPublisher `json:"publishers"`
+}
+
+// AppNames reads the names apps hold. Admin only.
+func (c *Client) AppNames(ctx context.Context) (*HeldAppNames, error) {
+	var out HeldAppNames
+	if err := c.do(ctx, http.MethodGet, "/api/app-names", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// AppNameGiven is what giving a name away answered: the checks core made
+// and whether the name was given.
+type AppNameGiven struct {
+	AppStoreReport
+	Given bool `json:"given"`
+}
+
+type giveAppName struct {
+	Image string `json:"image"`
+}
+
+// GiveAppName gives name, which an app that is gone from the cluster
+// holds, to the app run from image. Admin only. A refusal is an error
+// AppStoreRefusal reads.
+func (c *Client) GiveAppName(ctx context.Context, name, image string) (*AppNameGiven, error) {
+	var out AppNameGiven
+	if err := c.do(ctx, http.MethodPost, "/api/app-store/names/"+url.PathEscape(name)+"/give", giveAppName{Image: image}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PreviewGiveAppName checks giving name to the app run from image and
+// gives nothing.
+func (c *Client) PreviewGiveAppName(ctx context.Context, name, image string) (*AppNameGiven, error) {
+	var out AppNameGiven
+	if err := c.do(ctx, http.MethodPost, "/api/app-store/names/"+url.PathEscape(name)+"/give?preview=1", giveAppName{Image: image}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

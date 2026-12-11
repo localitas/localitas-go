@@ -29,6 +29,10 @@ const appStoreUsage = `Usage: localitas app-store <subcommand>
   remove <app>               Stop an app and remove it from the store
   ports                      The ports installed apps hold
   nodes                      The machines an app can run on
+  names                      The names apps hold, who holds each, and each time one was given away
+  give-name <name> --image <image> [--preview]
+                             Give a name, whose app is gone from the cluster, to the app run
+                             from <image>; --preview shows the checks and gives nothing
 
 <app> is an app's name or its ID. --compose - reads the file from stdin.
 `
@@ -73,6 +77,10 @@ func appStoreCommand(ctx context.Context, c *client.Client, args []string, in io
 		return appStorePorts(ctx, c, out)
 	case "nodes":
 		return appStoreNodes(ctx, c, out)
+	case "names":
+		return appStoreNames(ctx, c, out)
+	case "give-name":
+		return appStoreGiveName(ctx, c, rest, out)
 	}
 	return errAppStoreUsage
 }
@@ -391,4 +399,91 @@ func appStoreNodes(ctx context.Context, c *client.Client, out io.Writer) error {
 		fmt.Fprintf(w, "%s\t%s\t%s:%d\n", n.NodeID, n.Hostname, n.Address, n.HTTPPort)
 	}
 	return w.Flush()
+}
+
+func describeAppSource(source string, unknown bool) string {
+	switch {
+	case unknown:
+		return "an app from before sources were recorded"
+	case source == "":
+		return "an app run by hand"
+	}
+	return source
+}
+
+func appStoreNames(ctx context.Context, c *client.Client, out io.Writer) error {
+	held, err := c.AppNames(ctx)
+	if err != nil {
+		return err
+	}
+	if !held.Kept {
+		fmt.Fprintln(out, "The cluster does not keep app names yet: a Mac runs an older build.")
+	}
+	if len(held.Names) == 0 {
+		fmt.Fprintln(out, "No app holds a name.")
+		return nil
+	}
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "NAME\tHELD BY\tSINCE\tINSTALLED\tGIVEN AWAY")
+	for _, n := range held.Names {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%t\t%d\n", n.Name, describeAppSource(n.Source, n.Unknown), n.ClaimedAt.UTC().Format("2006-01-02"), n.Installed, len(n.Moves))
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	for _, n := range held.Names {
+		for _, m := range n.Moves {
+			by := m.By
+			if by == "" {
+				by = "an admin"
+			}
+			fmt.Fprintf(out, "%s: given by %s on %s, from %s to %s\n", n.Name, by, m.At.UTC().Format("2006-01-02 15:04 UTC"),
+				describeAppSource(m.From, m.FromUnknown), describeAppSource(m.To, false))
+		}
+	}
+	return nil
+}
+
+// giveNameRequest is the name `app-store give-name` gives, the image of
+// the app it goes to, and whether only to preview it.
+func giveNameRequest(args []string) (name, image string, preview bool, err error) {
+	if len(args) < 1 || strings.HasPrefix(args[0], "-") {
+		return "", "", false, errAppStoreUsage
+	}
+	rest, preview := withoutPreview(args[1:])
+	fs := appStoreFlags("give-name")
+	fs.StringVar(&image, "image", "", "")
+	if err := fs.Parse(rest); err != nil || fs.NArg() != 0 {
+		return "", "", false, errAppStoreUsage
+	}
+	if image == "" {
+		return "", "", false, errors.New("give-name needs --image: the image of the app the name goes to")
+	}
+	return args[0], image, preview, nil
+}
+
+func appStoreGiveName(ctx context.Context, c *client.Client, args []string, out io.Writer) error {
+	name, image, preview, err := giveNameRequest(args)
+	if err != nil {
+		return err
+	}
+	if preview {
+		given, err := c.PreviewGiveAppName(ctx, name, image)
+		if err != nil {
+			return err
+		}
+		printAppStoreReport(out, &given.AppStoreReport)
+		if !given.OK {
+			return fmt.Errorf("%w: %s", errAppStoreRefused, given.Refusal)
+		}
+		fmt.Fprintf(out, "%s would be given to the app run from %s. Nothing was changed.\n", name, image)
+		return nil
+	}
+	given, err := c.GiveAppName(ctx, name, image)
+	if err != nil {
+		return refusalOr(out, err)
+	}
+	printAppStoreReport(out, &given.AppStoreReport)
+	fmt.Fprintf(out, "%s is now the name of the app run from %s. The move is on record: localitas app-store names.\n", name, image)
+	return nil
 }
