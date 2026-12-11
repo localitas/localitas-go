@@ -18,8 +18,9 @@ const appStoreUsage = `Usage: localitas app-store <subcommand>
   list                       The installed apps
   show <app>                 One app, with its compose file
   install --name <name> --port <port> --compose <file>
-          [--display-name <text>] [--icon <text>] [--node <id>]... [--auto-start] [--start]
-                             Install an app; --start also starts it on this node
+          [--display-name <text>] [--icon <text>] [--node <id>]... [--auto-start] [--start] [--preview]
+                             Install an app; --start also starts it on this node;
+                             --preview shows every check core makes and installs nothing
   update <app> [--compose <file>] [--port <port>] [--display-name <text>] [--icon <text>]
           [--node <id>]... [--no-nodes] [--auto-start=true|false]
                              Change an installed app
@@ -200,14 +201,70 @@ func installRequest(args []string, in io.Reader) (client.AppStoreInstall, bool, 
 	return install, start, nil
 }
 
+// withoutPreview is args without --preview, and whether it was there.
+func withoutPreview(args []string) ([]string, bool) {
+	rest := make([]string, 0, len(args))
+	preview := false
+	for _, arg := range args {
+		if arg == "--preview" || arg == "-preview" {
+			preview = true
+			continue
+		}
+		rest = append(rest, arg)
+	}
+	return rest, preview
+}
+
+// printAppStoreReport prints each check core made, and what it found.
+func printAppStoreReport(out io.Writer, report *client.AppStoreReport) {
+	for _, check := range report.Checks {
+		mark := "ok     "
+		if !check.OK {
+			mark = "REFUSED"
+		}
+		fmt.Fprintf(out, "%s  %s\n", mark, check.Says)
+	}
+}
+
+// errAppStoreRefused is a command core refused because a check failed:
+// what failed was printed.
+var errAppStoreRefused = errors.New("core refused it: nothing was changed")
+
+// refusalOr prints the checks behind err when core refused for one, and
+// answers errAppStoreRefused; any other error is answered as it is.
+func refusalOr(out io.Writer, err error) error {
+	report := client.AppStoreRefusal(err)
+	if report == nil {
+		return err
+	}
+	printAppStoreReport(out, report)
+	return fmt.Errorf("%w: %s", errAppStoreRefused, report.Refusal)
+}
+
 func appStoreInstall(ctx context.Context, c *client.Client, args []string, in io.Reader, out io.Writer) error {
+	args, preview := withoutPreview(args)
 	install, start, err := installRequest(args, in)
 	if err != nil {
 		return err
 	}
+	if preview {
+		if start {
+			return errors.New("--preview installs and starts nothing: leave --start out")
+		}
+		report, err := c.PreviewAppStoreInstall(ctx, install)
+		if err != nil {
+			return err
+		}
+		printAppStoreReport(out, report)
+		if !report.OK {
+			return fmt.Errorf("%w: %s", errAppStoreRefused, report.Refusal)
+		}
+		fmt.Fprintf(out, "%s would be installed. Nothing was changed.\n", install.Name)
+		return nil
+	}
 	app, err := c.InstallAppStoreApp(ctx, install)
 	if err != nil {
-		return err
+		return refusalOr(out, err)
 	}
 	fmt.Fprintf(out, "Installed %s (%s) on port %d.\n", app.Name, app.ID, app.Port)
 	if !start {
@@ -286,7 +343,7 @@ func appStoreUpdate(ctx context.Context, c *client.Client, args []string, in io.
 	}
 	updated, err := c.UpdateAppStoreApp(ctx, app.ID, change)
 	if err != nil {
-		return err
+		return refusalOr(out, err)
 	}
 	fmt.Fprintf(out, "Updated %s.\n", updated.Name)
 	return printAppStoreApp(out, updated, false)
@@ -301,7 +358,7 @@ func appStoreAct(ctx context.Context, c *client.Client, args []string, out io.Wr
 func printAppStoreAction(ctx context.Context, out io.Writer, app *client.AppStoreApp, act func(context.Context, string) (*client.AppStoreAction, error)) error {
 	done, err := act(ctx, app.ID)
 	if err != nil {
-		return err
+		return refusalOr(out, err)
 	}
 	fmt.Fprintf(out, "%s: %s.\n", app.Name, done.Status)
 	if text := strings.TrimSpace(done.Output); text != "" {
