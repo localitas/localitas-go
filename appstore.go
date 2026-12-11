@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"time"
@@ -109,6 +111,46 @@ func (c *Client) InstallAppStoreApp(ctx context.Context, install AppStoreInstall
 		return nil, err
 	}
 	return &out, nil
+}
+
+// AppStoreCheck is one thing core checked before installing or starting an
+// app, and what it found.
+type AppStoreCheck struct {
+	ID   string `json:"id"`
+	OK   bool   `json:"ok"`
+	Says string `json:"says"`
+}
+
+// AppStoreReport is every check core made of an install. OK is false when
+// any failed, and Refusal is then the first that did.
+type AppStoreReport struct {
+	OK      bool            `json:"ok"`
+	Checks  []AppStoreCheck `json:"checks"`
+	Refusal string          `json:"error,omitempty"`
+}
+
+// PreviewAppStoreInstall checks an install as InstallAppStoreApp would and
+// installs nothing.
+func (c *Client) PreviewAppStoreInstall(ctx context.Context, install AppStoreInstall) (*AppStoreReport, error) {
+	var out AppStoreReport
+	if err := c.do(ctx, http.MethodPost, "/api/app-store/apps?preview=1", install, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// AppStoreRefusal is the report in err when core refused an install, an
+// update or a start because a check failed: nil for any other error.
+func AppStoreRefusal(err error) *AppStoreReport {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || (apiErr.StatusCode != http.StatusConflict && apiErr.StatusCode != http.StatusUnprocessableEntity) {
+		return nil
+	}
+	var report AppStoreReport
+	if json.Unmarshal([]byte(apiErr.Body), &report) != nil || len(report.Checks) == 0 {
+		return nil
+	}
+	return &report
 }
 
 // UpdateAppStoreApp changes an installed app.
