@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -65,6 +66,16 @@ func main() {
 		sqlCommand(args[1:])
 	case "cluster":
 		clusterCommand(args[1:])
+	case "app-store":
+		err := appStoreCommand(context.Background(), newClient(), args[1:], os.Stdin, os.Stdout)
+		if errors.Is(err, errAppStoreUsage) {
+			fmt.Fprint(os.Stderr, appStoreUsage)
+			os.Exit(1)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 	case "core-env":
 		if err := coreEnvCommand(args[1:], os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -90,6 +101,9 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  migrate run          Run all pending migrations")
 	fmt.Fprintln(os.Stderr, "  sql <db> [stmt]      Run SQL on a database (sys_<app> for a core app's); reads stdin without stmt")
 	fmt.Fprintln(os.Stderr, "  cluster force-active Make this node the active when the cluster lost its majority")
+	fmt.Fprintln(os.Stderr, "  app-store <subcommand>")
+	fmt.Fprintln(os.Stderr, "                       Install, change, start, stop and remove apps (list, show, install, update,")
+	fmt.Fprintln(os.Stderr, "                       start, stop, remove, ports, nodes); run it alone for each one's flags")
 	fmt.Fprintln(os.Stderr, "  core-env [--for native|container]")
 	fmt.Fprintln(os.Stderr, "                       Print CORE_URL and LOCALITAS_API_TOKEN of this machine's core, as a")
 	fmt.Fprintln(os.Stderr, "                       process here (native) or a container here (container) reaches it")

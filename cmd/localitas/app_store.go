@@ -1,0 +1,337 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"text/tabwriter"
+
+	client "github.com/localitas/localitas-go"
+)
+
+const appStoreUsage = `Usage: localitas app-store <subcommand>
+
+  list                       The installed apps
+  show <app>                 One app, with its compose file
+  install --name <name> --port <port> --compose <file>
+          [--display-name <text>] [--icon <text>] [--node <id>]... [--auto-start] [--start]
+                             Install an app; --start also starts it on this node
+  update <app> [--compose <file>] [--port <port>] [--display-name <text>] [--icon <text>]
+          [--node <id>]... [--no-nodes] [--auto-start=true|false]
+                             Change an installed app
+  start <app>                Start an app on this node
+  stop <app>                 Stop an app on this node
+  remove <app>               Stop an app and remove it from the store
+  ports                      The ports installed apps hold
+  nodes                      The machines an app can run on
+
+<app> is an app's name or its ID. --compose - reads the file from stdin.
+`
+
+var errAppStoreUsage = errors.New("usage")
+
+type nodeList []string
+
+func (n *nodeList) String() string { return strings.Join(*n, ",") }
+
+func (n *nodeList) Set(v string) error {
+	if v == "" {
+		return errors.New("a node ID is required")
+	}
+	*n = append(*n, v)
+	return nil
+}
+
+// appStoreCommand runs `localitas app-store <subcommand>` through the App
+// Store's API, the one its page uses.
+func appStoreCommand(ctx context.Context, c *client.Client, args []string, in io.Reader, out io.Writer) error {
+	if len(args) < 1 {
+		return errAppStoreUsage
+	}
+	rest := args[1:]
+	switch args[0] {
+	case "list":
+		return appStoreList(ctx, c, out)
+	case "show":
+		return appStoreOne(ctx, c, rest, func(app *client.AppStoreApp) error { return printAppStoreApp(out, app, true) })
+	case "install":
+		return appStoreInstall(ctx, c, rest, in, out)
+	case "update":
+		return appStoreUpdate(ctx, c, rest, in, out)
+	case "start":
+		return appStoreAct(ctx, c, rest, out, c.StartAppStoreApp)
+	case "stop":
+		return appStoreAct(ctx, c, rest, out, c.StopAppStoreApp)
+	case "remove":
+		return appStoreAct(ctx, c, rest, out, c.RemoveAppStoreApp)
+	case "ports":
+		return appStorePorts(ctx, c, out)
+	case "nodes":
+		return appStoreNodes(ctx, c, out)
+	}
+	return errAppStoreUsage
+}
+
+func appStoreFlags(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet("app-store "+name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	return fs
+}
+
+// findAppStoreApp is the installed app named, or with the ID, ref.
+func findAppStoreApp(ctx context.Context, c *client.Client, ref string) (*client.AppStoreApp, error) {
+	apps, err := c.AppStoreApps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range apps {
+		if apps[i].Name == ref || apps[i].ID == ref {
+			return &apps[i], nil
+		}
+	}
+	return nil, fmt.Errorf("no installed app is named %q or has that ID", ref)
+}
+
+func appStoreOne(ctx context.Context, c *client.Client, args []string, then func(*client.AppStoreApp) error) error {
+	if len(args) != 1 {
+		return errAppStoreUsage
+	}
+	app, err := findAppStoreApp(ctx, c, args[0])
+	if err != nil {
+		return err
+	}
+	return then(app)
+}
+
+func appStoreList(ctx context.Context, c *client.Client, out io.Writer) error {
+	apps, err := c.AppStoreApps(ctx)
+	if err != nil {
+		return err
+	}
+	if len(apps) == 0 {
+		fmt.Fprintln(out, "No apps are installed.")
+		return nil
+	}
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "NAME\tSTATUS\tPORT\tNODES\tID")
+	for _, app := range apps {
+		nodes := strings.Join(app.NodeAssignments, ",")
+		if nodes == "" {
+			nodes = "-"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\n", app.Name, app.Status, app.Port, nodes, app.ID)
+	}
+	return w.Flush()
+}
+
+func printAppStoreApp(out io.Writer, app *client.AppStoreApp, withCompose bool) error {
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(w, "Name\t%s\n", app.Name)
+	fmt.Fprintf(w, "ID\t%s\n", app.ID)
+	if app.DisplayName != "" {
+		fmt.Fprintf(w, "Display name\t%s\n", app.DisplayName)
+	}
+	fmt.Fprintf(w, "Status\t%s\n", app.Status)
+	fmt.Fprintf(w, "Port\t%d\n", app.Port)
+	nodes := strings.Join(app.NodeAssignments, ", ")
+	if nodes == "" {
+		nodes = "-"
+	}
+	fmt.Fprintf(w, "Nodes\t%s\n", nodes)
+	fmt.Fprintf(w, "Starts with core\t%t\n", app.AutoStart)
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if withCompose {
+		fmt.Fprintf(out, "\n%s\n", strings.TrimRight(app.ComposeYAML, "\n"))
+	}
+	return nil
+}
+
+// readCompose reads a compose file: path, or stdin for "-".
+func readCompose(path string, in io.Reader) (string, error) {
+	var body []byte
+	var err error
+	if path == "-" {
+		body, err = io.ReadAll(in)
+	} else {
+		body, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the compose file: %w", err)
+	}
+	if strings.TrimSpace(string(body)) == "" {
+		return "", errors.New("the compose file is empty")
+	}
+	return string(body), nil
+}
+
+// installRequest is the app `app-store install` was asked to install, and
+// whether to start it after.
+func installRequest(args []string, in io.Reader) (client.AppStoreInstall, bool, error) {
+	var install client.AppStoreInstall
+	var compose string
+	var nodes nodeList
+	var start bool
+	fs := appStoreFlags("install")
+	fs.StringVar(&install.Name, "name", "", "")
+	fs.IntVar(&install.Port, "port", 0, "")
+	fs.StringVar(&compose, "compose", "", "")
+	fs.StringVar(&install.DisplayName, "display-name", "", "")
+	fs.StringVar(&install.Icon, "icon", "", "")
+	fs.Var(&nodes, "node", "")
+	fs.BoolVar(&install.AutoStart, "auto-start", false, "")
+	fs.BoolVar(&start, "start", false, "")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return install, false, errAppStoreUsage
+	}
+	if install.Name == "" || install.Port == 0 || compose == "" {
+		return install, false, errors.New("install needs --name, --port and --compose")
+	}
+	body, err := readCompose(compose, in)
+	if err != nil {
+		return install, false, err
+	}
+	install.ComposeYAML, install.NodeAssignments = body, nodes
+	return install, start, nil
+}
+
+func appStoreInstall(ctx context.Context, c *client.Client, args []string, in io.Reader, out io.Writer) error {
+	install, start, err := installRequest(args, in)
+	if err != nil {
+		return err
+	}
+	app, err := c.InstallAppStoreApp(ctx, install)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Installed %s (%s) on port %d.\n", app.Name, app.ID, app.Port)
+	if !start {
+		return nil
+	}
+	return printAppStoreAction(ctx, out, app, c.StartAppStoreApp)
+}
+
+// changeRequest is the app `app-store update` names and what to change of
+// it.
+func changeRequest(args []string, in io.Reader) (string, client.AppStoreChange, error) {
+	var change client.AppStoreChange
+	if len(args) < 1 || strings.HasPrefix(args[0], "-") {
+		return "", change, errAppStoreUsage
+	}
+	var compose, displayName, icon string
+	var port int
+	var nodes nodeList
+	var noNodes, autoStart bool
+	fs := appStoreFlags("update")
+	fs.StringVar(&compose, "compose", "", "")
+	fs.IntVar(&port, "port", 0, "")
+	fs.StringVar(&displayName, "display-name", "", "")
+	fs.StringVar(&icon, "icon", "", "")
+	fs.Var(&nodes, "node", "")
+	fs.BoolVar(&noNodes, "no-nodes", false, "")
+	fs.BoolVar(&autoStart, "auto-start", false, "")
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
+		return "", change, errAppStoreUsage
+	}
+	if noNodes && len(nodes) > 0 {
+		return "", change, errors.New("--node and --no-nodes cannot both be given")
+	}
+	var readErr error
+	changed := false
+	fs.Visit(func(f *flag.Flag) {
+		changed = true
+		switch f.Name {
+		case "compose":
+			var body string
+			if body, readErr = readCompose(compose, in); readErr == nil {
+				change.ComposeYAML = &body
+			}
+		case "port":
+			change.Port = &port
+		case "display-name":
+			change.DisplayName = &displayName
+		case "icon":
+			change.Icon = &icon
+		case "node":
+			list := []string(nodes)
+			change.NodeAssignments = &list
+		case "no-nodes":
+			change.NodeAssignments = &[]string{}
+		case "auto-start":
+			change.AutoStart = &autoStart
+		}
+	})
+	if readErr != nil {
+		return "", change, readErr
+	}
+	if !changed {
+		return "", change, errors.New("update needs something to change")
+	}
+	return args[0], change, nil
+}
+
+func appStoreUpdate(ctx context.Context, c *client.Client, args []string, in io.Reader, out io.Writer) error {
+	ref, change, err := changeRequest(args, in)
+	if err != nil {
+		return err
+	}
+	app, err := findAppStoreApp(ctx, c, ref)
+	if err != nil {
+		return err
+	}
+	updated, err := c.UpdateAppStoreApp(ctx, app.ID, change)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Updated %s.\n", updated.Name)
+	return printAppStoreApp(out, updated, false)
+}
+
+func appStoreAct(ctx context.Context, c *client.Client, args []string, out io.Writer, act func(context.Context, string) (*client.AppStoreAction, error)) error {
+	return appStoreOne(ctx, c, args, func(app *client.AppStoreApp) error {
+		return printAppStoreAction(ctx, out, app, act)
+	})
+}
+
+func printAppStoreAction(ctx context.Context, out io.Writer, app *client.AppStoreApp, act func(context.Context, string) (*client.AppStoreAction, error)) error {
+	done, err := act(ctx, app.ID)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "%s: %s.\n", app.Name, done.Status)
+	if text := strings.TrimSpace(done.Output); text != "" {
+		fmt.Fprintln(out, text)
+	}
+	return nil
+}
+
+func appStorePorts(ctx context.Context, c *client.Client, out io.Writer) error {
+	ports, err := c.AppStorePorts(ctx)
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "PORT\tAPP\tID")
+	for _, p := range ports {
+		fmt.Fprintf(w, "%d\t%s\t%s\n", p.Port, p.AppName, p.AppID)
+	}
+	return w.Flush()
+}
+
+func appStoreNodes(ctx context.Context, c *client.Client, out io.Writer) error {
+	nodes, err := c.AppStoreNodes(ctx)
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "NODE\tHOSTNAME\tADDRESS")
+	for _, n := range nodes {
+		fmt.Fprintf(w, "%s\t%s\t%s:%d\n", n.NodeID, n.Hostname, n.Address, n.HTTPPort)
+	}
+	return w.Flush()
+}
