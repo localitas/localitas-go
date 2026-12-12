@@ -17,9 +17,10 @@ const appStoreUsage = `Usage: localitas app-store <subcommand>
 
   list                       The installed apps
   show <app>                 One app, with its compose file
-  install --name <name> --port <port> --compose <file>
+  install --name <name> --port <port> --compose <file> [--id <app id>]
           [--display-name <text>] [--icon <text>] [--node <id>]... [--auto-start] [--start] [--preview]
-                             Install an app; --start also starts it on this node;
+                             Install an app; --id installs it under that internal ID (default: core
+                             makes one); --start also starts it on this node;
                              --preview shows every check core makes and installs nothing
   update <app> [--compose <file>] [--port <port>] [--display-name <text>] [--icon <text>]
           [--node <id>]... [--no-nodes] [--auto-start=true|false]
@@ -188,6 +189,7 @@ func installRequest(args []string, in io.Reader) (client.AppStoreInstall, bool, 
 	var start bool
 	fs := appStoreFlags("install")
 	fs.StringVar(&install.Name, "name", "", "")
+	fs.StringVar(&install.ID, "id", "", "")
 	fs.IntVar(&install.Port, "port", 0, "")
 	fs.StringVar(&compose, "compose", "", "")
 	fs.StringVar(&install.DisplayName, "display-name", "", "")

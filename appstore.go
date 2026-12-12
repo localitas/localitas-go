@@ -27,6 +27,10 @@ type AppStoreApp struct {
 // AppStoreInstall is an app to install: its name, the compose file that
 // runs it, and the port it listens on.
 type AppStoreInstall struct {
+	// ID is the internal ID to install the app under: "app_" and 32
+	// lowercase hex digits. Leave it empty for core to make one; a seed
+	// gives its apps fixed IDs.
+	ID              string   `json:"id,omitempty"`
 	Name            string   `json:"name"`
 	DisplayName     string   `json:"display_name,omitempty"`
 	Icon            string   `json:"icon,omitempty"`

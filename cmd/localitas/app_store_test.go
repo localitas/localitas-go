@@ -35,6 +35,16 @@ func TestInstallRequest_CarriesEveryFlag(t *testing.T) {
 	}
 }
 
+func TestInstallRequest_CarriesTheIDToInstallUnder(t *testing.T) {
+	install, _, err := installRequest([]string{"--name", "weather", "--port", "9301", "--compose", composeFile(t), "--id", "app_29ffb70f72a6bde9eaf3b1b8f12cfd2f"}, strings.NewReader(""))
+	if err != nil || install.ID != "app_29ffb70f72a6bde9eaf3b1b8f12cfd2f" {
+		t.Fatalf("the install asked for is %+v (%v), want it under the ID given", install, err)
+	}
+	if install, _, err := installRequest([]string{"--name", "weather", "--port", "9301", "--compose", composeFile(t)}, strings.NewReader("")); err != nil || install.ID != "" {
+		t.Fatalf("with no --id the install asks for %q (%v), want none", install.ID, err)
+	}
+}
+
 func TestInstallRequest_ReadsTheComposeFileFromStdin(t *testing.T) {
 	install, start, err := installRequest([]string{"--name", "weather", "--port", "9301", "--compose", "-"}, strings.NewReader(testCompose))
 	if err != nil {
