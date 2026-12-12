@@ -217,7 +217,10 @@ type AppNameMove struct {
 // registry repository its app comes from, "" for an app with none; Moves
 // is each time the name was given to another app, oldest first.
 type HeldAppName struct {
-	Name      string        `json:"name"`
+	Name string `json:"name"`
+	// AppID is the internal ID of the app that holds the name, "" for a
+	// holder the cluster has not identified yet.
+	AppID     string        `json:"app_id,omitempty"`
 	Publisher string        `json:"publisher,omitempty"`
 	Source    string        `json:"source,omitempty"`
 	ByHand    bool          `json:"by_hand"`
@@ -240,6 +243,38 @@ type HeldAppNames struct {
 	Kept       bool               `json:"kept"`
 	Names      []HeldAppName      `json:"names"`
 	Publishers []HeldAppPublisher `json:"publishers"`
+	// Apps is each app by its internal ID, in the order of their current
+	// names.
+	Apps []HeldApp `json:"apps"`
+}
+
+// AppNameEntry is one name an app has had: active while it reaches the
+// app, disabled once it was given to another.
+type AppNameEntry struct {
+	Name   string    `json:"name"`
+	Since  time.Time `json:"since"`
+	By     string    `json:"by,omitempty"`
+	Status string    `json:"status"`
+}
+
+// AppNameConflict is a name an app was refused.
+type AppNameConflict struct {
+	Name string    `json:"name"`
+	At   time.Time `json:"at"`
+	By   string    `json:"by,omitempty"`
+	Why  string    `json:"why"`
+}
+
+// HeldApp is an app of the cluster, whatever it is named now. ID is its
+// internal ID, which never changes and is what the cluster's records point
+// at; Names is every name it has had, newest first.
+type HeldApp struct {
+	ID          string            `json:"id"`
+	CurrentName string            `json:"current_name"`
+	Source      string            `json:"source,omitempty"`
+	Unknown     bool              `json:"unknown,omitempty"`
+	Names       []AppNameEntry    `json:"names"`
+	Conflicts   []AppNameConflict `json:"conflicts"`
 }
 
 // AppNames reads the names apps hold. Admin only.

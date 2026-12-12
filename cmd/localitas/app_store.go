@@ -424,12 +424,28 @@ func appStoreNames(ctx context.Context, c *client.Client, out io.Writer) error {
 		return nil
 	}
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tHELD BY\tSINCE\tINSTALLED\tGIVEN AWAY")
+	fmt.Fprintln(w, "NAME\tHELD BY\tSINCE\tINSTALLED\tGIVEN AWAY\tAPP")
 	for _, n := range held.Names {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%t\t%d\n", n.Name, describeAppSource(n.Source, n.Unknown), n.ClaimedAt.UTC().Format("2006-01-02"), n.Installed, len(n.Moves))
+		id := n.AppID
+		if id == "" {
+			id = "-"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%t\t%d\t%s\n", n.Name, describeAppSource(n.Source, n.Unknown), n.ClaimedAt.UTC().Format("2006-01-02"), n.Installed, len(n.Moves), id)
 	}
 	if err := w.Flush(); err != nil {
 		return err
+	}
+	for _, app := range held.Apps {
+		if len(app.Names) > 1 {
+			names := make([]string, 0, len(app.Names))
+			for _, n := range app.Names {
+				names = append(names, n.Name+" ("+n.Status+")")
+			}
+			fmt.Fprintf(out, "%s: its names, newest first: %s\n", app.ID, strings.Join(names, ", "))
+		}
+		for _, c := range app.Conflicts {
+			fmt.Fprintf(out, "%s: refused the name %s on %s: %s\n", app.ID, c.Name, c.At.UTC().Format("2006-01-02 15:04 UTC"), c.Why)
+		}
 	}
 	for _, n := range held.Names {
 		for _, m := range n.Moves {
