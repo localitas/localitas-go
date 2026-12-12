@@ -156,6 +156,29 @@ func TestGiveNameRequest_RefusesWhatNamesNoMove(t *testing.T) {
 	}
 }
 
+func TestRenameRequest_NamesTheAppItsNewNameAndThePreview(t *testing.T) {
+	name, newName, preview, err := renameRequest([]string{"weather", "localitas.weather", "--preview"})
+	if err != nil || name != "weather" || newName != "localitas.weather" || !preview {
+		t.Fatalf("got %q %q preview=%v (%v)", name, newName, preview, err)
+	}
+	if _, _, preview, err := renameRequest([]string{"weather", "forecast"}); err != nil || preview {
+		t.Fatalf("without --preview: preview=%v (%v)", preview, err)
+	}
+}
+
+func TestRenameRequest_RefusesWhatNamesNoRename(t *testing.T) {
+	for why, args := range map[string][]string{
+		"no new name":       {"weather"},
+		"a stray word":      {"weather", "forecast", "now"},
+		"a flag it has not": {"weather", "--force"},
+		"nothing":           {},
+	} {
+		if name, newName, _, err := renameRequest(args); !errors.Is(err, errAppStoreUsage) {
+			t.Errorf("%s: accepted as %q %q", why, name, newName)
+		}
+	}
+}
+
 func TestAppStoreCommand_AnUnknownSubcommandIsAUsageError(t *testing.T) {
 	for _, args := range [][]string{nil, {"launch"}, {"show"}, {"start", "a", "b"}} {
 		if err := appStoreCommand(t.Context(), nil, args, strings.NewReader(""), os.Stdout); !errors.Is(err, errAppStoreUsage) {

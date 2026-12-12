@@ -312,6 +312,40 @@ func (c *Client) GiveAppName(ctx context.Context, name, image string) (*AppNameG
 	return &out, nil
 }
 
+// AppRenamed is what renaming an app answered: the checks core made, the
+// app's ID, which a rename keeps, and whether it was renamed.
+type AppRenamed struct {
+	AppStoreReport
+	AppID   string `json:"app_id"`
+	Renamed bool   `json:"renamed"`
+}
+
+type renameApp struct {
+	Name string `json:"name"`
+}
+
+// RenameApp renames the app named name to newName. Admin only. The app
+// keeps its ID; an app the App Store installed is started again under its
+// new name, and one run by hand is renamed only while it runs nowhere. A
+// refusal is an error AppStoreRefusal reads.
+func (c *Client) RenameApp(ctx context.Context, name, newName string) (*AppRenamed, error) {
+	return c.renameApp(ctx, "/api/app-store/names/"+url.PathEscape(name)+"/rename", newName)
+}
+
+// PreviewRenameApp checks renaming the app named name to newName and
+// renames nothing.
+func (c *Client) PreviewRenameApp(ctx context.Context, name, newName string) (*AppRenamed, error) {
+	return c.renameApp(ctx, "/api/app-store/names/"+url.PathEscape(name)+"/rename?preview=1", newName)
+}
+
+func (c *Client) renameApp(ctx context.Context, path, newName string) (*AppRenamed, error) {
+	var out AppRenamed
+	if err := c.do(ctx, http.MethodPost, path, renameApp{Name: newName}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // PreviewGiveAppName checks giving name to the app run from image and
 // gives nothing.
 func (c *Client) PreviewGiveAppName(ctx context.Context, name, image string) (*AppNameGiven, error) {

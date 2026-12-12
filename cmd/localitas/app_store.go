@@ -34,6 +34,10 @@ const appStoreUsage = `Usage: localitas app-store <subcommand>
   give-name <name> --image <image> [--preview]
                              Give a name, whose app is gone from the cluster, to the app run
                              from <image>; --preview shows the checks and gives nothing
+  rename <name> <new-name> [--preview]
+                             Rename an app; it keeps its ID, and its old name stays its own,
+                             disabled. An installed app is started again under its new name;
+                             --preview shows the checks and renames nothing
 
 <app> is an app's name or its ID. --compose - reads the file from stdin.
 `
@@ -82,6 +86,8 @@ func appStoreCommand(ctx context.Context, c *client.Client, args []string, in io
 		return appStoreNames(ctx, c, out)
 	case "give-name":
 		return appStoreGiveName(ctx, c, rest, out)
+	case "rename":
+		return appStoreRename(ctx, c, rest, out)
 	}
 	return errAppStoreUsage
 }
@@ -459,6 +465,42 @@ func appStoreNames(ctx context.Context, c *client.Client, out io.Writer) error {
 				describeAppSource(m.From, m.FromUnknown), describeAppSource(m.To, false))
 		}
 	}
+	return nil
+}
+
+// renameRequest is the app `app-store rename` renames, its new name, and
+// whether only to preview it.
+func renameRequest(args []string) (name, newName string, preview bool, err error) {
+	rest, preview := withoutPreview(args)
+	if len(rest) != 2 || strings.HasPrefix(rest[0], "-") || strings.HasPrefix(rest[1], "-") {
+		return "", "", false, errAppStoreUsage
+	}
+	return rest[0], rest[1], preview, nil
+}
+
+func appStoreRename(ctx context.Context, c *client.Client, args []string, out io.Writer) error {
+	name, newName, preview, err := renameRequest(args)
+	if err != nil {
+		return err
+	}
+	if preview {
+		renamed, err := c.PreviewRenameApp(ctx, name, newName)
+		if err != nil {
+			return err
+		}
+		printAppStoreReport(out, &renamed.AppStoreReport)
+		if !renamed.OK {
+			return fmt.Errorf("%w: %s", errAppStoreRefused, renamed.Refusal)
+		}
+		fmt.Fprintf(out, "%s would be renamed %s, keeping its ID %s. Nothing was changed.\n", name, newName, renamed.AppID)
+		return nil
+	}
+	renamed, err := c.RenameApp(ctx, name, newName)
+	if err != nil {
+		return refusalOr(out, err)
+	}
+	printAppStoreReport(out, &renamed.AppStoreReport)
+	fmt.Fprintf(out, "Renamed %s to %s (%s). Its old name stays its own, disabled: localitas app-store names.\n", name, newName, renamed.AppID)
 	return nil
 }
 
