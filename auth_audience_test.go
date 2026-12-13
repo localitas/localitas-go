@@ -2,9 +2,11 @@ package client
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -65,17 +67,19 @@ func TestAuthMiddleware_RefusesAPersonsTokenAddressedToAnotherApp(t *testing.T) 
 func TestIsSystemRequest_AnAppThatDoesNotKnowItsIDTakesAnyOfCoresCalls(t *testing.T) {
 	t.Setenv(TokenVar, "")
 	t.Setenv(AppIDVar, "")
-	setOwnAppID("")
 	if !IsSystemRequest(requestWith(signTestToken(TokenInfo{System: true, Audience: "app:" + otherTestApp}))) {
 		t.Fatal("an app with no ID refused core's call")
 	}
 }
 
-func TestAnnounce_TheAppLearnsItsIDFromCoresAnswer(t *testing.T) {
+// An app run by hand learns no ID from announcing: one process may serve
+// several such apps (a test process does), and each takes core's calls
+// addressed to it whichever was announced last.
+func TestAnnounce_TwoAppsOfOneProcessEachTakeCoresCalls(t *testing.T) {
 	t.Setenv(TokenVar, "")
 	t.Setenv(AppIDVar, "")
-	setOwnAppID("")
-	t.Cleanup(func() { setOwnAppID("") })
+	names := map[string]string{}
+	var announced atomic.Int64
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/system/ready":
@@ -83,31 +87,33 @@ func TestAnnounce_TheAppLearnsItsIDFromCoresAnswer(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(fakeReadyAnswer{Phase: "ready", Ready: true, Want: r.URL.Query().Get("phase")})
 		case "/apps/ext":
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]string{"name": "sync-app", "id": thisTestApp})
+			_ = json.NewEncoder(w).Encode(map[string]string{"name": fmt.Sprintf("app-%d", announced.Add(1)), "id": thisTestApp})
 		default:
 			w.WriteHeader(http.StatusNoContent)
 		}
 	}))
 	defer core.Close()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for i := 0; i < 2; i++ {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		a := New(core.URL).WithToken("lt_app").Announce(ln)
+		defer a.Withdraw()
+		select {
+		case <-a.done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the announcement never ended")
+		}
+		names[a.Name()] = ln.Addr().String()
 	}
-	defer ln.Close()
-	a := New(core.URL).WithToken("lt_app").Announce(ln)
-	defer a.Withdraw()
-	select {
-	case <-a.done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the announcement never ended")
+	if len(names) != 2 {
+		t.Fatalf("announced %v, want two apps", names)
 	}
-	if a.Name() != "sync-app" {
-		t.Fatalf("not announced: %q", a.Name())
-	}
-	if IsSystemRequest(requestWith(signTestToken(TokenInfo{System: true, Audience: "app:" + otherTestApp}))) {
-		t.Fatal("after core named the app, a call addressed to another app was taken as core's")
-	}
-	if !IsSystemRequest(requestWith(signTestToken(TokenInfo{System: true, Audience: "app:" + thisTestApp}))) {
-		t.Fatal("after core named the app, core's call addressed to it was refused")
+	for _, aud := range []string{"app:" + thisTestApp, "app:" + otherTestApp} {
+		if !IsSystemRequest(requestWith(signTestToken(TokenInfo{System: true, Audience: aud}))) {
+			t.Fatalf("after announcing, core's call addressed to %s was refused", aud)
+		}
 	}
 }

@@ -129,29 +129,12 @@ func systemToken() string {
 	return DefaultToken()
 }
 
-// thisApp is the ID core knows this app by when it is not in the
-// environment: what core answered the app's announcement with.
-var thisApp struct {
-	mu sync.Mutex
-	id string
-}
-
-// ownAppID is the ID core knows this app by: LOCALITAS_APP_ID in a
-// container core started, else what core answered the app's announcement
-// with, else "" while the app does not know it.
+// ownAppID is the ID core knows this app by: LOCALITAS_APP_ID, which core
+// sets for every app it starts in a container. An app run by hand on the
+// node is trusted as the node is (it can read the node's own token) and
+// checks no audience: one process may serve more than one such app.
 func ownAppID() string {
-	if id := os.Getenv(AppIDVar); id != "" {
-		return id
-	}
-	thisApp.mu.Lock()
-	defer thisApp.mu.Unlock()
-	return thisApp.id
-}
-
-func setOwnAppID(id string) {
-	thisApp.mu.Lock()
-	defer thisApp.mu.Unlock()
-	thisApp.id = id
+	return os.Getenv(AppIDVar)
 }
 
 // ErrNotForThisApp is a token core signed and addressed to another app: an
