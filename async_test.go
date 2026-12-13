@@ -78,6 +78,45 @@ func startAsync[T any](t *testing.T, c *Client, runID string, work func(ctx cont
 	}
 }
 
+// A job's completion is made with the token core sent the job, which was
+// minted for its try and lasts as long as the try, a job of days included;
+// a call with any other token is completed with the app's own.
+func TestRunAsync_CompletesWithTheJobsOwnToken(t *testing.T) {
+	bearers := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bearers <- r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"status":"completed"}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := New(srv.URL).WithToken(testAPIToken)
+	runToken := signTestToken(TokenInfo{System: true, Permission: "admin", Run: "run-9", Try: "run-9/import/1"})
+	personal := signTestToken(TokenInfo{UserID: "u-1", Email: "a@b.c", Permission: "write"})
+
+	for _, c2 := range []struct{ sent, completesWith string }{
+		{runToken, "Bearer " + runToken},
+		{personal, "Bearer " + testAPIToken},
+		{"", "Bearer " + testAPIToken},
+	} {
+		req := httptest.NewRequest("POST", "/test", nil)
+		req.Header.Set(AutomationRunIDHeader, "run-9")
+		if c2.sent != "" {
+			req.Header.Set("Authorization", "Bearer "+c2.sent)
+		}
+		if !RunAsync(c, httptest.NewRecorder(), req, func(ctx context.Context) (int, error) { return 1, nil }) {
+			t.Fatal("expected RunAsync to handle the request")
+		}
+		select {
+		case got := <-bearers:
+			if got != c2.completesWith {
+				t.Errorf("a call sent %q is completed with %q, want %q", c2.sent, got, c2.completesWith)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("no completion published")
+		}
+	}
+}
+
 // The work's own result type is what the run records, exactly: no field is
 // added (core times the run itself).
 func TestRunAsync_PublishesTheWorksTypedResult(t *testing.T) {
