@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -27,25 +28,41 @@ func RunAsync[T any](c *Client, w http.ResponseWriter, r *http.Request, work fun
 	if call.RunID == "" {
 		return false
 	}
+	completer := jobClient(c, r)
 
 	go func() {
 		result, err := runAsyncWork(work)
 		if err != nil {
-			c.publishCompletion(call, "failed", nil, err.Error())
+			completer.publishCompletion(call, "failed", nil, err.Error())
 			return
 		}
 		encoded, err := json.Marshal(result)
 		if err != nil {
-			c.publishCompletion(call, "failed", nil, fmt.Sprintf("result could not be encoded: %v", err))
+			completer.publishCompletion(call, "failed", nil, fmt.Sprintf("result could not be encoded: %v", err))
 			return
 		}
-		c.publishCompletion(call, "completed", encoded, "")
+		completer.publishCompletion(call, "completed", encoded, "")
 	}()
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	json.NewEncoder(w).Encode(map[string]string{"run_id": call.RunID})
 	return true
+}
+
+// jobClient is c acting with the token core sent with r when it is a job's
+// token, minted for the try r is: it lasts as long as that try, a job of
+// days included, and completes it. Any other call is answered with c's own
+// token.
+func jobClient(c *Client, r *http.Request) *Client {
+	bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || bearer == "" {
+		return c
+	}
+	if info, err := ParseBearerToken(bearer); err == nil && info.Try != "" {
+		return c.WithToken(bearer)
+	}
+	return c
 }
 
 // runAsyncWork runs work, turning a panic into the run's error: the work runs

@@ -31,6 +31,11 @@ type TokenInfo struct {
 	Audience   string `json:"aud,omitempty"`
 	// System is the system caller: the node itself, no person.
 	System bool `json:"sys,omitempty"`
+	// Run and Try are the run, and the try of its task, a job's token was
+	// minted for: core takes it back only while that try runs, however long
+	// that is (a job of days included).
+	Run string `json:"run,omitempty"`
+	Try string `json:"try,omitempty"`
 }
 
 const (
