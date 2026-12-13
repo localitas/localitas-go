@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"net/http"
 )
 
@@ -92,7 +93,11 @@ func AuthMiddleware(next http.Handler) http.Handler {
 			http.Error(w, `{"error":"authorization required"}`, http.StatusUnauthorized)
 			return
 		}
-		claims, err := ParseBearerToken(token)
+		claims, err := parseForThisApp(token)
+		if errors.Is(err, ErrNotForThisApp) {
+			http.Error(w, `{"error":"the token is addressed to another app"}`, http.StatusUnauthorized)
+			return
+		}
 		if err != nil {
 			http.Error(w, `{"error":"invalid token"}`, http.StatusUnauthorized)
 			return

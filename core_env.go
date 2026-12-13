@@ -22,6 +22,9 @@ const (
 	CoreURLVar = "CORE_URL"
 	// TokenVar is the API token the process acts with.
 	TokenVar = "LOCALITAS_API_TOKEN"
+	// AppIDVar is the ID core knows an app it started in a container by:
+	// the identity tokens core sends the app are addressed to it.
+	AppIDVar = "LOCALITAS_APP_ID"
 	// HomeVar names the home of the core a process belongs to, for a
 	// machine with more than one core (a dev cluster); unset, it is
 	// ~/.localitas, where core keeps its config by default.

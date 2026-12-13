@@ -58,6 +58,7 @@ func (c *Client) Announce(ln net.Listener) *Announcement {
 			}
 			var app struct {
 				Name string `json:"name"`
+				ID   string `json:"id"`
 			}
 			err := c.do(attempt, "POST", "/apps/ext", struct {
 				URL string `json:"url"`
@@ -65,6 +66,9 @@ func (c *Client) Announce(ln net.Listener) *Announcement {
 			switch {
 			case err == nil:
 				a.name = app.Name
+				// The identity tokens core sends the app are addressed to
+				// this ID from now on.
+				setOwnAppID(app.ID)
 				slog.Info("announced to core", "app", app.Name, "url", appURL)
 				return
 			case ctx.Err() != nil:

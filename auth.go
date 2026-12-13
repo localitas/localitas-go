@@ -129,10 +129,52 @@ func systemToken() string {
 	return DefaultToken()
 }
 
+// thisApp is the ID core knows this app by when it is not in the
+// environment: what core answered the app's announcement with.
+var thisApp struct {
+	mu sync.Mutex
+	id string
+}
+
+// ownAppID is the ID core knows this app by: LOCALITAS_APP_ID in a
+// container core started, else what core answered the app's announcement
+// with, else "" while the app does not know it.
+func ownAppID() string {
+	if id := os.Getenv(AppIDVar); id != "" {
+		return id
+	}
+	thisApp.mu.Lock()
+	defer thisApp.mu.Unlock()
+	return thisApp.id
+}
+
+func setOwnAppID(id string) {
+	thisApp.mu.Lock()
+	defer thisApp.mu.Unlock()
+	thisApp.id = id
+}
+
+// ErrNotForThisApp is a token core signed and addressed to another app: an
+// app that was handed it must not be able to pass it on as core's word.
+var ErrNotForThisApp = errors.New("the token is addressed to another app")
+
+// parseForThisApp verifies token as ParseBearerToken does and, once the app
+// knows its ID, that core addressed it to this app.
+func parseForThisApp(token string) (TokenInfo, error) {
+	claims, err := ParseBearerToken(token)
+	if err != nil {
+		return TokenInfo{}, err
+	}
+	if id := ownAppID(); id != "" && claims.Audience != "app:"+id {
+		return TokenInfo{}, ErrNotForThisApp
+	}
+	return claims, nil
+}
+
 // IsSystemRequest reports whether r comes from core itself (scheduled jobs,
 // event deliveries) rather than from a user: it carries an identity core
-// signed for the system caller, or, from a core that hands its apps its
-// own token, that token.
+// signed for the system caller and addressed to this app, or, from a core
+// that hands its apps its own token, that token.
 func IsSystemRequest(r *http.Request) bool {
 	got := TokenFromRequest(r)
 	if got == "" {
@@ -141,7 +183,7 @@ func IsSystemRequest(r *http.Request) bool {
 	if want := systemToken(); want != "" && hmac.Equal([]byte(got), []byte(want)) {
 		return true
 	}
-	claims, err := ParseBearerToken(got)
+	claims, err := parseForThisApp(got)
 	return err == nil && claims.System
 }
 
@@ -296,13 +338,13 @@ func TokenFromRequest(r *http.Request) string {
 }
 
 // UserIDFromRequest returns the user core vouches for on the request, or ""
-// when the token is missing or does not verify.
+// when the token is missing, does not verify or is addressed to another app.
 func UserIDFromRequest(r *http.Request) string {
 	token := TokenFromRequest(r)
 	if token == "" {
 		return ""
 	}
-	info, err := ParseBearerToken(token)
+	info, err := parseForThisApp(token)
 	if err != nil {
 		return ""
 	}
