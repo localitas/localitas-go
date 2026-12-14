@@ -36,6 +36,12 @@ type TokenInfo struct {
 	// that is (a job of days included).
 	Run string `json:"run,omitempty"`
 	Try string `json:"try,omitempty"`
+	// App is the internal ID of an app: with no user and not the system,
+	// the app that calls this one through core, at Permission, the level
+	// its roles give it here; with a user, the app the person acts through.
+	App string `json:"app,omitempty"`
+	// Job is the job of App the call is made for, if any.
+	Job string `json:"job,omitempty"`
 }
 
 const (

@@ -25,7 +25,17 @@ const (
 	ctxName       contextKey = "user_name"
 	ctxPermission contextKey = "user_permission"
 	ctxSystem     contextKey = "system_caller"
+	ctxApp        contextKey = "caller_app"
 )
+
+// CallerApp is the internal ID of the app whose call this is: another
+// installed app, calling this one through core at the level its roles give
+// it (GetScope), with no person and not as core. "" for a person's request
+// and for core's own.
+func CallerApp(ctx context.Context) string {
+	v, _ := ctx.Value(ctxApp).(string)
+	return v
+}
 
 // IsSystemCaller reports whether the request comes from the system caller:
 // the node itself (core's own work, Homebase, the CLI, this Mac's apps
@@ -105,6 +115,14 @@ func AuthMiddleware(next http.Handler) http.Handler {
 		if claims.System {
 			ctx := context.WithValue(r.Context(), ctxSystem, true)
 			ctx = context.WithValue(ctx, ctxPermission, ScopeAdmin)
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		if claims.UserID == "" && claims.App != "" {
+			// Another app, calling this one through core at the level its
+			// roles give it here: no person, and not core.
+			ctx := context.WithValue(r.Context(), ctxApp, claims.App)
+			ctx = context.WithValue(ctx, ctxPermission, Scope(claims.Permission))
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
