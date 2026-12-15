@@ -76,6 +76,16 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
+	case "roles":
+		err := rolesCommand(context.Background(), newClient(), args[1:], os.Stdout)
+		if errors.Is(err, errRolesUsage) {
+			fmt.Fprint(os.Stderr, rolesUsage)
+			os.Exit(1)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 	case "core-env":
 		if err := coreEnvCommand(args[1:], os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -104,6 +114,9 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  app-store <subcommand>")
 	fmt.Fprintln(os.Stderr, "                       Install, change, start, stop and remove apps (list, show, install, update,")
 	fmt.Fprintln(os.Stderr, "                       start, stop, remove, ports, nodes); run it alone for each one's flags")
+	fmt.Fprintln(os.Stderr, "  roles requests       What the apps ask for in their roles.json, and where each stands")
+	fmt.Fprintln(os.Stderr, "  roles approve <app> <name>")
+	fmt.Fprintln(os.Stderr, "                       Approve the role an app asks for: saved as a role for that app alone")
 	fmt.Fprintln(os.Stderr, "  core-env [--for native|container]")
 	fmt.Fprintln(os.Stderr, "                       Print CORE_URL and LOCALITAS_API_TOKEN of this machine's core, as a")
 	fmt.Fprintln(os.Stderr, "                       process here (native) or a container here (container) reaches it")
