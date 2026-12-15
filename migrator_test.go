@@ -89,7 +89,7 @@ func TestMigrator_ConcurrentRunsApplyEachMigrationOnce(t *testing.T) {
 	if got := queryString(t, db, "SELECT name FROM items"); got != "default" {
 		t.Fatalf("seed rows = %q, want exactly one 'default'", got)
 	}
-	if got := queryString(t, db, "SELECT version FROM schema_migrations ORDER BY version"); got != "20260101-000000-000,20260102-000000-000,20260103-000000-000" {
+	if got := queryString(t, db, "SELECT version FROM schema_migrations ORDER BY version"); got != "00000000-000000-000,20260101-000000-000,20260102-000000-000,20260103-000000-000" {
 		t.Fatalf("recorded versions = %q", got)
 	}
 }
@@ -111,7 +111,7 @@ func TestMigrator_FailedMigrationChangesNothing(t *testing.T) {
 	if got := queryString(t, db, "SELECT name FROM pragma_table_info('items') ORDER BY name"); got != "id" {
 		t.Fatalf("columns after failed migration = %q, want the first statement rolled back", got)
 	}
-	if got := queryString(t, db, "SELECT version FROM schema_migrations"); got != "20260101-000000-000" {
+	if got := queryString(t, db, "SELECT version FROM schema_migrations ORDER BY version"); got != "00000000-000000-000,20260101-000000-000" {
 		t.Fatalf("versions after failed migration = %q", got)
 	}
 
@@ -143,7 +143,7 @@ func TestMigrator_RecordsSchemaAlreadyInPlace(t *testing.T) {
 	if err := m.Run(context.Background()); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if got := queryString(t, db, "SELECT version FROM schema_migrations ORDER BY version"); got != "20260101-000000-000,20260103-000000-000" {
+	if got := queryString(t, db, "SELECT version FROM schema_migrations ORDER BY version"); got != "00000000-000000-000,20260101-000000-000,20260103-000000-000" {
 		t.Fatalf("versions = %q", got)
 	}
 	if err := m.Run(context.Background()); err != nil {
@@ -166,8 +166,9 @@ func TestMigrator_ReportsBadSQL(t *testing.T) {
 
 // The race between booting nodes, made deterministic: a node that read the
 // applied versions before a peer applied a migration then applies it too.
-// Its transaction fails on the version and changes nothing, and Run treats
-// the migration as done.
+// Its transaction fails (on the version, or, for the bookkeeping migration,
+// on the shape the peer gave the table) and changes nothing, and the
+// migration is found recorded, which Run treats as done.
 func TestMigrator_StaleNodeDoesNotReapply(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "app.sqlitedb")
 	fsys := migrationsFS(seedMigrations)
@@ -179,8 +180,8 @@ func TestMigrator_StaleNodeDoesNotReapply(t *testing.T) {
 	stale, _ := NewMigrator(openMigratorDB(t, path), fsys, "app")
 	for _, mig := range stale.migrations {
 		err := stale.apply(context.Background(), mig)
-		if err == nil || !isVersionTaken(err) {
-			t.Fatalf("re-applying %s: got %v, want the version already taken", mig.Version, err)
+		if err == nil || !stale.recorded(context.Background(), mig.Version) {
+			t.Fatalf("re-applying %s: got %v, want it to fail and the version found recorded", mig.Version, err)
 		}
 	}
 	db := openMigratorDB(t, path)
