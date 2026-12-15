@@ -54,6 +54,12 @@ func TestVaultCredentialBodies_WireShape(t *testing.T) {
 	if updated != want {
 		t.Errorf("update body = %s\nwant %s", updated, want)
 	}
+	secretsOnly := bodyOf(t, `{}`, func(c *Client) error {
+		return c.VaultUpdateSecrets(context.Background(), "p1", secret)
+	})
+	if want := `{"data":{"nt_hash":"ab12"}}`; secretsOnly != want {
+		t.Errorf("secrets body = %s\nwant %s", secretsOnly, want)
+	}
 }
 
 // A structured ingest's body keeps its wire shape, byte for byte.
