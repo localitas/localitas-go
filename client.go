@@ -738,6 +738,20 @@ func (c *Client) VaultUpdateCredential(ctx context.Context, publicID, name, cred
 	}, nil)
 }
 
+// vaultSecretsRequest is PUT .../secrets: the secret's new data.
+type vaultSecretsRequest struct {
+	Data map[string]string `json:"data"`
+}
+
+// VaultUpdateSecrets replaces the secret data of credential publicID,
+// keeping its name and address: what a job does with a token that rotates.
+// A person needs write on the credential. A job, or core's own caller,
+// needs both sides: the owner shares the credential with Localitas at
+// write, and a role opens it to the job at write.
+func (c *Client) VaultUpdateSecrets(ctx context.Context, publicID string, data map[string]string) error {
+	return c.do(ctx, "PUT", "/apps/vault/api/credentials/"+url.PathEscape(publicID)+"/secrets", vaultSecretsRequest{Data: data}, nil)
+}
+
 // VaultDeleteCredential deletes a credential by its public ID.
 func (c *Client) VaultDeleteCredential(ctx context.Context, publicID string) error {
 	return c.do(ctx, "DELETE", "/apps/vault/api/credentials/"+url.PathEscape(publicID), nil, nil)
