@@ -109,7 +109,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  migrate check        Syntax-check all migration SQL files")
 	fmt.Fprintln(os.Stderr, "  migrate status       Show applied vs pending migrations")
 	fmt.Fprintln(os.Stderr, "  migrate run          Run all pending migrations")
-	fmt.Fprintln(os.Stderr, "  sql <db> [stmt]      Run SQL on a database (sys_<app> for a core app's); reads stdin without stmt")
+	fmt.Fprintln(os.Stderr, "  sql <db> [stmt]      Run SQL on a database (sys_<app> for a core app's, with the machine's token); reads stdin without stmt")
 	fmt.Fprintln(os.Stderr, "  cluster force-active Make this node the active when the cluster lost its majority")
 	fmt.Fprintln(os.Stderr, "  app-store <subcommand>")
 	fmt.Fprintln(os.Stderr, "                       Install, change, start, stop and remove apps (list, show, install, update,")

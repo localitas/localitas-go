@@ -18,7 +18,8 @@ import (
 // sqlCommand runs `localitas sql <database_id> [statement]`: the statement
 // given, or else the statements read from stdin (a prompt when it is a
 // terminal). A database is any data-API database ID, or sys_<app> for a core
-// app's own database (admin only). Every write goes through the cluster's
+// app's own database: its rows are people's, read with the machine's own
+// token (core.env), not a person's; an admin sees only its tables. Every write goes through the cluster's
 // exec endpoint, so it is replicated through Raft like any other.
 func sqlCommand(args []string) {
 	if len(args) < 1 {
