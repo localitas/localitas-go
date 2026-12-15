@@ -17,6 +17,7 @@ const rolesUsage = `Usage: localitas roles <subcommand>
 Subcommands:
   requests              What the apps ask for in their roles.json, and where each stands
   approve <app> <name>  Approve the role app asks for as name: saved as a role for that app alone
+  approve --all         Approve every request that is pending or changed
 `
 
 // rolesCommand lists what the apps ask for, and approves it, with the same
@@ -29,6 +30,9 @@ func rolesCommand(ctx context.Context, c *client.Client, args []string, out io.W
 	case "requests":
 		return rolesRequests(ctx, c, out)
 	case "approve":
+		if len(args) == 2 && args[1] == "--all" {
+			return rolesApproveAll(ctx, c, out)
+		}
 		if len(args) != 3 {
 			return errRolesUsage
 		}
@@ -47,6 +51,35 @@ func listed(items []string, none string) string {
 		return none
 	}
 	return strings.Join(items, ", ")
+}
+
+// rolesApproveAll approves every request that is pending or changed, as
+// each app asks it now, and says what it approved. An app whose request has
+// a problem is left as it is.
+func rolesApproveAll(ctx context.Context, c *client.Client, out io.Writer) error {
+	list, err := c.ListRoleRequests(ctx)
+	if err != nil {
+		return err
+	}
+	approved := 0
+	for _, r := range list.Requests {
+		if r.Status == "approved" {
+			continue
+		}
+		role, err := c.ApproveRoleRequest(ctx, r.App, r.Request)
+		if err != nil {
+			return fmt.Errorf("approve %s for %s: %w", r.Request, r.App, err)
+		}
+		fmt.Fprintf(out, "Approved %s for %s: %s, opens %s\n", role.Name, r.App, role.Level, listed(role.Opens, "only its own things"))
+		approved++
+	}
+	for _, p := range list.Problems {
+		fmt.Fprintf(out, "Not approved, %s: %s\n", p.App, p.Error)
+	}
+	if approved == 0 {
+		fmt.Fprintln(out, "Nothing to approve.")
+	}
+	return nil
 }
 
 func rolesRequests(ctx context.Context, c *client.Client, out io.Writer) error {
