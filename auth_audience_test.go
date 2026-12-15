@@ -64,6 +64,25 @@ func TestAuthMiddleware_RefusesAPersonsTokenAddressedToAnotherApp(t *testing.T) 
 	}
 }
 
+// An app core started in a container holds a token of its own, which is
+// not core's: a caller presenting it is not core. An app run on the Mac by
+// hand holds the node's own token, which is core's.
+func TestIsSystemRequest_OnlyAnAppRunByHandTakesItsOwnTokenAsCores(t *testing.T) {
+	t.Setenv(TokenVar, "lt_held_by_the_app")
+	for _, c := range []struct {
+		appID string
+		want  bool
+	}{
+		{thisTestApp, false},
+		{"", true},
+	} {
+		t.Setenv(AppIDVar, c.appID)
+		if got := IsSystemRequest(requestWith("lt_held_by_the_app")); got != c.want {
+			t.Errorf("an app with ID %q takes its own token as core's: %v, want %v", c.appID, got, c.want)
+		}
+	}
+}
+
 func TestIsSystemRequest_AnAppThatDoesNotKnowItsIDTakesAnyOfCoresCalls(t *testing.T) {
 	t.Setenv(TokenVar, "")
 	t.Setenv(AppIDVar, "")

@@ -167,14 +167,16 @@ func parseForThisApp(token string) (TokenInfo, error) {
 
 // IsSystemRequest reports whether r comes from core itself (scheduled jobs,
 // event deliveries) rather than from a user: it carries an identity core
-// signed for the system caller and addressed to this app, or, from a core
-// that hands its apps its own token, that token.
+// signed for the system caller and addressed to this app, or, to an app run
+// on the Mac by hand, the node's own token, which that app holds. An app
+// core started in a container (it knows its ID) holds a token of its own,
+// which is not core's.
 func IsSystemRequest(r *http.Request) bool {
 	got := TokenFromRequest(r)
 	if got == "" {
 		return false
 	}
-	if want := systemToken(); want != "" && hmac.Equal([]byte(got), []byte(want)) {
+	if want := systemToken(); want != "" && ownAppID() == "" && hmac.Equal([]byte(got), []byte(want)) {
 		return true
 	}
 	claims, err := parseForThisApp(got)

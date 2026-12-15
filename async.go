@@ -29,9 +29,10 @@ func RunAsync[T any](c *Client, w http.ResponseWriter, r *http.Request, work fun
 		return false
 	}
 	completer := jobClient(c, r)
+	jobCtx := context.WithoutCancel(JobContext(r))
 
 	go func() {
-		result, err := runAsyncWork(work)
+		result, err := runAsyncWork(jobCtx, work)
 		if err != nil {
 			completer.publishCompletion(call, "failed", nil, err.Error())
 			return
@@ -55,25 +56,57 @@ func RunAsync[T any](c *Client, w http.ResponseWriter, r *http.Request, work fun
 // days included, and completes it. Any other call is answered with c's own
 // token.
 func jobClient(c *Client, r *http.Request) *Client {
-	bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || bearer == "" {
-		return c
-	}
-	if info, err := ParseBearerToken(bearer); err == nil && info.Try != "" {
-		return c.WithToken(bearer)
-	}
-	return c
+	return c.ForJob(JobContext(r))
 }
 
 // runAsyncWork runs work, turning a panic into the run's error: the work runs
 // on its own goroutine, where a panic would otherwise end the process.
-func runAsyncWork[T any](work func(ctx context.Context) (T, error)) (result T, err error) {
+func runAsyncWork[T any](ctx context.Context, work func(ctx context.Context) (T, error)) (result T, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("panic: %v", p)
 		}
 	}()
-	return work(context.Background())
+	return work(ctx)
+}
+
+type jobTokenKey struct{}
+
+// JobContext is r's context carrying the token core sent with r when r is
+// core's call of a job, minted for the try r is: the context a job's
+// handler, or the work RunAsync runs for it, makes its calls in. With any
+// other call it is r's context.
+func JobContext(r *http.Request) context.Context {
+	bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || bearer == "" {
+		return r.Context()
+	}
+	if info, err := ParseBearerToken(bearer); err != nil || info.Try == "" {
+		return r.Context()
+	}
+	return context.WithValue(r.Context(), jobTokenKey{}, bearer)
+}
+
+// ForJob is c acting with the token of the job ctx is for (JobContext), so
+// that what the job does at core is what the roles give that job; c itself
+// when ctx is no job's.
+func (c *Client) ForJob(ctx context.Context) *Client {
+	if bearer, ok := ctx.Value(jobTokenKey{}).(string); ok {
+		return c.WithToken(bearer)
+	}
+	return c
+}
+
+// IsRefused reports whether err is core refusing the request (a 4xx other
+// than 408 and 429): asking again will be refused again, so a caller stops
+// and says why instead of retrying.
+func IsRefused(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	code := apiErr.StatusCode
+	return code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests
 }
 
 const (
