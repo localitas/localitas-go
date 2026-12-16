@@ -23,7 +23,8 @@ type Migration struct {
 
 // Migrator runs schema migrations against any *sql.DB, including the localitas
 // database/sql driver. Migrations are loaded from an embedded filesystem and
-// tracked in a schema_migrations table.
+// tracked in a schema_migrations table, which reaches its current shape
+// through migrations of its own (bookkeeping.go).
 //
 // Usage:
 //
@@ -63,15 +64,10 @@ func NewMigrator(db *sql.DB, migrationsFS fs.FS, appName string) (*Migrator, err
 // others' transactions are skipped, which leaves no failed write in core's
 // replicated log. On other drivers, and on a core without conditional
 // transactions, the others' transactions fail on the version's primary key
-// and change nothing.
+// and change nothing. A migration whose transaction failed but whose version
+// is then found recorded was applied by another node.
 func (m *Migrator) Run(ctx context.Context) error {
-	if _, err := m.db.ExecContext(ctx, `
-		CREATE TABLE IF NOT EXISTS schema_migrations (
-			version TEXT PRIMARY KEY,
-			name TEXT NOT NULL,
-			applied_at INTEGER NOT NULL
-		)
-	`); err != nil {
+	if _, err := m.db.ExecContext(ctx, migrationsTableGenesis); err != nil {
 		return fmt.Errorf("failed to create migrations table: %w", err)
 	}
 
@@ -88,7 +84,7 @@ func (m *Migrator) Run(ctx context.Context) error {
 		switch {
 		case err == nil:
 			log.Printf("✅ Applied migration %s_%s", migration.Version, migration.Name)
-		case errors.Is(err, ErrSkipped), isVersionTaken(err):
+		case errors.Is(err, ErrSkipped), m.recorded(ctx, migration.Version):
 			log.Printf("Migration %s_%s was applied by another node", migration.Version, migration.Name)
 		case isMigrationIdempotentError(err):
 			// The schema change is already in place without its version
@@ -134,9 +130,7 @@ func (m *Migrator) apply(ctx context.Context, migration Migration) error {
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)
-	`, migration.Version, migration.Name, time.Now().UTC().Unix()); err != nil {
+	if _, err := tx.ExecContext(ctx, recordStatement(migration.Version), migration.Version, migration.Name, time.Now().UTC().Unix()); err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -157,18 +151,16 @@ func (m *Migrator) repair(ctx context.Context, migration Migration) error {
 			return fmt.Errorf("migration %s_%s failed: %w", migration.Version, migration.Name, err)
 		}
 	}
-	if _, err := m.db.ExecContext(ctx, `
-		INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)
-	`, migration.Version, migration.Name, time.Now().UTC().Unix()); err != nil {
+	if _, err := m.db.ExecContext(ctx, recordMigrationOnce, migration.Version, migration.Name, time.Now().UTC().Unix()); err != nil {
 		return fmt.Errorf("failed to record migration %s: %w", migration.Version, err)
 	}
 	return nil
 }
 
-// isVersionTaken reports whether a migration's transaction failed because
-// another node recorded the same version first.
-func isVersionTaken(err error) bool {
-	return strings.Contains(err.Error(), "UNIQUE constraint failed: schema_migrations.version")
+// recorded reports whether version is recorded as applied.
+func (m *Migrator) recorded(ctx context.Context, version string) bool {
+	var one int
+	return m.db.QueryRowContext(ctx, `SELECT 1 FROM schema_migrations WHERE version = ?`, version).Scan(&one) == nil
 }
 
 func loadMigrationsFromFS(migrationsFS fs.FS) ([]Migration, error) {
@@ -204,7 +196,7 @@ func loadMigrationsFromFS(migrationsFS fs.FS) ([]Migration, error) {
 		return migrations[i].Version < migrations[j].Version
 	})
 
-	return migrations, nil
+	return append(append([]Migration(nil), bookkeepingMigrations...), migrations...), nil
 }
 
 func parseMigrationFilename(filename string) (string, string, error) {
