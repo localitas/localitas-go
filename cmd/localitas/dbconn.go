@@ -99,8 +99,9 @@ type database struct {
 // resolveDatabase finds the database arg names: one of the caller's
 // databases by ID, else by name. An ID none of them has (sys_<app> for a
 // core app's database, reached with the machine's token, or a database a
-// role opens) is used as given and core decides. A name that matches none of
-// them, or several, is an error naming the candidates.
+// role opens) is used once core answers a read of it; refused, it is not
+// found. A name that matches none of them, or several, is an error naming
+// the candidates.
 func resolveDatabase(ctx context.Context, c *client.Client, arg string) (database, error) {
 	if arg == "" {
 		return database{}, usageError{"a database name or ID is required"}
@@ -124,6 +125,12 @@ func resolveDatabase(ctx context.Context, c *client.Client, arg string) (databas
 	case len(named) > 1:
 		return database{}, usageError{fmt.Sprintf("several of your databases are named %q; give one's ID: %s", arg, candidates(named))}
 	case looksLikeDatabaseID(arg):
+		if _, err := c.SQLQuery(ctx, arg, "SELECT 1"); err != nil {
+			if exitCode(err) == exitNotFound {
+				return database{}, notFoundError{notFoundMessage(arg, dbs)}
+			}
+			return database{}, err
+		}
 		return database{ID: arg, Name: arg}, nil
 	}
 	return database{}, notFoundError{notFoundMessage(arg, dbs)}
