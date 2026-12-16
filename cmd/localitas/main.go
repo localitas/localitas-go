@@ -64,6 +64,8 @@ func main() {
 		}
 	case "sql":
 		sqlCommand(args[1:])
+	case "dbshell":
+		dbshellCommand(args[1:])
 	case "cluster":
 		clusterCommand(args[1:])
 	case "app-store":
@@ -112,6 +114,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  sql [flags] <database> [SQL...]")
 	fmt.Fprintln(os.Stderr, "                       Run SQL and exit, for scripts: SQL from the arguments, -f <file> or stdin;")
 	fmt.Fprintln(os.Stderr, "                       --format json|csv|tsv|table, --atomic; localitas sql -h for output and exit codes")
+	fmt.Fprintln(os.Stderr, "  dbshell [<database>] Interactive SQL shell for a terminal, like psql: \\? lists its commands")
 	fmt.Fprintln(os.Stderr, "  cluster force-active Make this node the active when the cluster lost its majority")
 	fmt.Fprintln(os.Stderr, "  app-store <subcommand>")
 	fmt.Fprintln(os.Stderr, "                       Install, change, start, stop and remove apps (list, show, install, update,")

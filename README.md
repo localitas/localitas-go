@@ -58,3 +58,45 @@ run.
 | 3 | The database does not exist or is not yours (401, 403, 404) |
 
 Run on a terminal with no SQL, it says to use `localitas dbshell` and exits 2.
+
+### `localitas dbshell`: an interactive SQL shell
+
+For a person at a terminal, as `psql` or `mysql` (named after Django's
+`manage.py dbshell`). Run without a terminal on stdin it refuses, exit 2, and
+points to `localitas sql`.
+
+```bash
+localitas dbshell [<database>]
+```
+
+A statement runs when Enter follows its closing `;`; until then Enter starts a
+new line of it (`name->`). Results are printed into the terminal's scrollback;
+one taller than the terminal goes through `$PAGER` (default `less -FRX`). The
+SQL being typed is highlighted; Tab completes keywords, table names and
+columns (`table.` offers its columns), from a menu when several match. Up and
+Down walk the history, Ctrl-R searches it; it is kept in
+`~/.localitas/sql_history`. Ctrl-C cancels a running statement, or clears what
+is typed; Ctrl-D on an empty prompt quits. Keys typed while a statement runs
+are kept and handled after it.
+
+| Command | |
+|---|---|
+| `\?` | Help |
+| `\q` | Quit |
+| `\l` (`SHOW DATABASES`) | Your databases |
+| `\c <name or ID>` (`USE <name>`) | Connect to another database |
+| `\dt` (`SHOW TABLES`) | Tables and views |
+| `\d <table>` (`DESCRIBE <table>`) | Its columns, foreign keys and indexes |
+| `\x [on\|off]` | Expanded display: one column per line |
+| `\timing [on\|off]` | Show how long each statement took |
+| `\i <file>` | Run the statements and commands in a file |
+| `\o [file]` | Send results to a file; without one, back to the terminal |
+| `\e` | Edit the last statement in `$VISUAL`/`$EDITOR`; it comes back to the prompt |
+| `\pset format table\|csv\|json` | Result format |
+
+`BEGIN` ... `COMMIT`: core runs every write as one replicated transaction and
+refuses `BEGIN`, so the shell keeps the writes typed in between and sends them
+as one atomic request at `COMMIT` (all apply or none); `ROLLBACK` drops them.
+The prompt shows `*` (`name=*>`) while one is open. Reads inside it run at
+once, on what is committed: they do not see its uncommitted writes, and other
+people's writes can land in between.
