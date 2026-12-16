@@ -109,7 +109,9 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  migrate check        Syntax-check all migration SQL files")
 	fmt.Fprintln(os.Stderr, "  migrate status       Show applied vs pending migrations")
 	fmt.Fprintln(os.Stderr, "  migrate run          Run all pending migrations")
-	fmt.Fprintln(os.Stderr, "  sql <db> [stmt]      Run SQL on a database (sys_<app> for a core app's, with the machine's token); reads stdin without stmt")
+	fmt.Fprintln(os.Stderr, "  sql [flags] <database> [SQL...]")
+	fmt.Fprintln(os.Stderr, "                       Run SQL and exit, for scripts: SQL from the arguments, -f <file> or stdin;")
+	fmt.Fprintln(os.Stderr, "                       --format json|csv|tsv|table, --atomic; localitas sql -h for output and exit codes")
 	fmt.Fprintln(os.Stderr, "  cluster force-active Make this node the active when the cluster lost its majority")
 	fmt.Fprintln(os.Stderr, "  app-store <subcommand>")
 	fmt.Fprintln(os.Stderr, "                       Install, change, start, stop and remove apps (list, show, install, update,")
@@ -414,7 +416,30 @@ func sanitizeName(name string) string {
 	return name
 }
 
+// splitSQL splits raw into its statements, the last one whether or not a
+// ';' ends it.
 func splitSQL(raw string) []string {
+	stmts, tail := scanSQL(raw)
+	if tail != "" {
+		stmts = append(stmts, tail)
+	}
+	return stmts
+}
+
+// sqlComplete reports whether raw holds statements and ends with the ';' of
+// the last one: what dbshell waits for before it sends what was typed.
+func sqlComplete(raw string) bool {
+	stmts, tail := scanSQL(raw)
+	return len(stmts) > 0 && tail == ""
+}
+
+// scanSQL splits raw at each ';' outside a string, a comment and a
+// trigger's BEGIN ... END body, and returns the statements a ';' ended and
+// the text after the last one. A BEGIN opens a body only inside a statement
+// (CREATE TRIGGER ... BEGIN): one that starts a statement is the
+// transaction's. CASE ... END nests the same way, so a CASE inside a
+// trigger's body does not close it.
+func scanSQL(raw string) ([]string, string) {
 	var stmts []string
 	var buf strings.Builder
 	depth := 0
@@ -448,12 +473,25 @@ func splitSQL(raw string) []string {
 			buf.WriteByte('\n')
 			continue
 		}
-		upper := strings.ToUpper(raw[i:])
-		if strings.HasPrefix(upper, "BEGIN") && (i+5 >= len(raw) || !isIdentChar(raw[i+5])) {
-			depth++
+		if ch == '/' && i+1 < len(raw) && raw[i+1] == '*' {
+			end := strings.Index(raw[i+2:], "*/")
+			if end < 0 {
+				i = len(raw)
+			} else {
+				i += end + 3
+			}
+			buf.WriteByte(' ')
+			continue
 		}
-		if strings.HasPrefix(upper, "END") && (i+3 >= len(raw) || !isIdentChar(raw[i+3])) && depth > 0 {
-			depth--
+		if i == 0 || !isIdentChar(raw[i-1]) {
+			switch {
+			case keywordAt(raw, i, "BEGIN") && strings.TrimSpace(buf.String()) != "":
+				depth++
+			case keywordAt(raw, i, "CASE"):
+				depth++
+			case keywordAt(raw, i, "END") && depth > 0:
+				depth--
+			}
 		}
 		if ch == ';' && depth == 0 {
 			s := strings.TrimSpace(buf.String())
@@ -465,10 +503,14 @@ func splitSQL(raw string) []string {
 		}
 		buf.WriteByte(ch)
 	}
-	if s := strings.TrimSpace(buf.String()); s != "" {
-		stmts = append(stmts, s)
-	}
-	return stmts
+	return stmts, strings.TrimSpace(buf.String())
+}
+
+// keywordAt reports whether the word kw (upper case) starts at raw[i], in
+// any case, and ends there.
+func keywordAt(raw string, i int, kw string) bool {
+	end := i + len(kw)
+	return end <= len(raw) && strings.EqualFold(raw[i:end], kw) && (end == len(raw) || !isIdentChar(raw[end]))
 }
 
 func isIdentChar(b byte) bool {
