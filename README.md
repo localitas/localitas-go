@@ -53,9 +53,10 @@ run.
 | Exit code | |
 |---|---|
 | 0 | Success |
-| 1 | A statement failed (or core did) |
+| 1 | A statement failed (or core failed it) |
 | 2 | Usage error |
 | 3 | The database does not exist or is not yours (401, 403, 404) |
+| 4 | Core not found (no `CORE_URL` and no `core.env`) or not answering |
 
 Run on a terminal with no SQL, it says to use `localitas dbshell` and exits 2.
 

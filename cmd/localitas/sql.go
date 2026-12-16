@@ -31,8 +31,8 @@ Output: one document per statement. JSON is one object per line: a read is
 {"columns":[...],"rows":[[...]],"row_count":N}, a write {"rows_affected":N,"last_insert_id":N}.
 CSV and TSV write a header row; NULL is null in JSON and an empty field in CSV/TSV.
 
-Exit codes: 0 success, 1 SQL error (or core failed), 2 usage error,
-3 database not found or not yours.
+Exit codes: 0 success, 1 SQL error (or core failed it), 2 usage error,
+3 database not found or not yours, 4 core not found or not answering.
 `
 
 // sqlIO is where `localitas sql` reads and writes, and whether stdin and
@@ -147,7 +147,7 @@ func sqlMain(ctx context.Context, args []string, sio sqlIO, connect func() (*cli
 
 	c, err := connect()
 	if err != nil {
-		return fail(err, 0)
+		return fail(unreachableError{err}, 0)
 	}
 	db, err := resolveDatabase(ctx, c, a.database)
 	if err != nil {

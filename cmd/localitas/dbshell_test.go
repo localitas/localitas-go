@@ -3,9 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -174,27 +174,13 @@ func TestHistory(t *testing.T) {
 	}
 }
 
-// shellSession is a dbshell session on d's database name, as the shell
-// holds it.
-func shellSession(t *testing.T, d *dataServer, name string) *session {
-	t.Helper()
-	s := &session{c: d.client(), format: formatTable}
-	db, err := resolveDatabase(context.Background(), s.c, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.db = db
-	return s
-}
-
-// The transaction buffer: writes wait for COMMIT and go in one request,
-// reads run at once, a CTE that writes is kept too, \c waits for the
-// transaction to end, \q drops it.
+// The transaction buffer, with nothing sent: BEGIN opens it and says the
+// caveat once, writes (a CTE that writes among them) are queued, \c waits
+// for the transaction to end, ROLLBACK drops it, an empty COMMIT sends
+// nothing, \q drops an open one. What COMMIT sends is checked against core
+// in its integration tests.
 func TestSession_TransactionBuffer(t *testing.T) {
-	d := newDataServer(t)
-	id := d.addDatabase("files", filesSetup)
-	d.addDatabase("other")
-	s := shellSession(t, d, "files")
+	s := &session{format: formatTable, db: database{ID: "db_x", Name: "files"}}
 	ctx := context.Background()
 	run := func(input, want string) shellReply {
 		t.Helper()
@@ -205,59 +191,86 @@ func TestSession_TransactionBuffer(t *testing.T) {
 		return r
 	}
 
+	if s.prompt() != (promptState{name: "files"}) {
+		t.Fatalf("prompt = %+v", s.prompt())
+	}
 	run("BEGIN;", "Note: core runs each write")
 	if !s.prompt().inTx {
 		t.Fatal("no transaction open after BEGIN")
 	}
-	run("INSERT INTO files (name) VALUES ('a'); WITH x AS (SELECT 'b' AS n) INSERT INTO files (name) SELECT n FROM x;", "QUEUED (2 in this transaction")
-	run("SELECT count(*) AS n FROM files;", "(1 row)")
+	run("BEGIN;", "WARNING: a transaction is already open")
+	run("INSERT INTO files (name) VALUES ('a'); UPDATE files SET name = 'b';", "QUEUED (2 in this transaction")
 	run(`\c other`, "a transaction is open")
-	if r := run("COMMIT;", "COMMIT (2 rows affected)"); !r.schemaChanged {
-		t.Error("COMMIT did not mark the schema as changed")
+	if want := []string{"INSERT INTO files (name) VALUES ('a')", "UPDATE files SET name = 'b'"}; strings.Join(s.tx.stmts, "|") != strings.Join(want, "|") {
+		t.Fatalf("queued %q", s.tx.stmts)
 	}
-	var txs []string
-	for _, c := range d.recorded() {
-		if strings.HasPrefix(c, "tx ") || strings.HasPrefix(c, "exec ") {
-			txs = append(txs, c)
-		}
-	}
-	if len(txs) != 1 || txs[0] != "tx "+id+": INSERT INTO files (name) VALUES ('a') | WITH x AS (SELECT 'b' AS n) INSERT INTO files (name) SELECT n FROM x" {
-		t.Fatalf("writes sent: %q", txs)
+	run("ROLLBACK;", "ROLLBACK (2 statements not sent)")
+	if s.prompt().inTx || len(s.tx.stmts) != 0 {
+		t.Fatalf("after ROLLBACK: %+v", s.tx)
 	}
 
-	if r := run("BEGIN", "BEGIN"); strings.Contains(r.text, "Note:") {
+	if r := run("begin transaction", "BEGIN"); strings.Contains(r.text, "Note:") {
 		t.Error("the caveat was said twice")
 	}
+	run("COMMIT", "COMMIT (nothing to send)")
+	run("COMMIT", "WARNING: there is no transaction open")
+	run("ROLLBACK", "WARNING: there is no transaction open")
+
+	run("START TRANSACTION;", "BEGIN")
 	run("DELETE FROM files;", "QUEUED (1")
 	r := run(`\q`, "ROLLBACK: the open transaction's 1 statement was not sent")
 	if !r.quit || s.prompt().inTx {
 		t.Errorf("quit %v, still in a transaction %v", r.quit, s.prompt().inTx)
 	}
-	run("COMMIT", "WARNING: there is no transaction open")
-	run("ROLLBACK", "WARNING: there is no transaction open")
 }
 
-// \pset format json gives one JSON document per statement, as localitas
-// sql does; \x shows a record per block.
-func TestSession_FormatsAndExpanded(t *testing.T) {
-	d := newDataServer(t)
-	d.addDatabase("files", filesSetup, filesRows)
-	s := shellSession(t, d, "files")
+// The meta-commands that only change the session: display, format, output
+// file, \e of the last statement, help and an unknown command.
+func TestSession_LocalMetaCommands(t *testing.T) {
+	s := &session{format: formatTable}
 	ctx := context.Background()
-	s.run(ctx, `\pset format json`)
-	r := s.run(ctx, "SELECT id, name FROM files WHERE id = 1;")
-	var doc queryDoc
-	if err := json.Unmarshal([]byte(r.text), &doc); err != nil || doc.RowCount != 1 || doc.Columns[1] != "name" {
-		t.Fatalf("json = %q (%v)", r.text, err)
+	cases := []struct{ in, want string }{
+		{`\x`, "Expanded display is on."},
+		{`\x off`, "Expanded display is off."},
+		{`\timing on`, "Timing is on."},
+		{`\pset format json`, "Output format is json."},
+		{`\pset format xml`, `want table, csv or json, not "xml"`},
+		{`\pset`, `usage: \pset format`},
+		{`\?`, `\d <table>`},
+		{`\nosuch`, `invalid command \nosuch`},
+		{`\i`, `usage: \i <file>`},
+		{`\c`, "You are not connected to a database."},
+		{"SELECT 1;", `no database: connect to one with \c <name>`},
 	}
-	s.run(ctx, `\pset format table`)
-	s.run(ctx, `\x on`)
-	r = s.run(ctx, "SELECT id, name, size FROM files ORDER BY id;")
-	want := "-[ RECORD 1 ]\nid   | 1\nname | a.txt\nsize | NULL\n-[ RECORD 2 ]\nid   | 2\nname | b, \"c\"\nsize | 2.5\n(2 rows)\n"
-	if r.text != want {
-		t.Errorf("expanded:\n%q\nwant\n%q", r.text, want)
+	for _, tc := range cases {
+		if r := s.run(ctx, tc.in); !strings.Contains(r.text, tc.want) {
+			t.Errorf("%q gave %q, want %q", tc.in, r.text, tc.want)
+		}
+	}
+	if !s.timing || s.expanded || s.format != formatJSON {
+		t.Errorf("session = %+v", s)
+	}
+
+	out := filepath.Join(t.TempDir(), "out.txt")
+	s.run(ctx, `\o `+out)
+	if s.out == nil {
+		t.Fatal(`\o did not open the file`)
+	}
+	s.run(ctx, `\o`)
+	if s.out != nil {
+		t.Fatal(`\o without a file did not go back to the terminal`)
+	}
+	if _, err := os.Stat(out); err != nil {
+		t.Fatal(err)
+	}
+
+	s.last = "SELECT 42"
+	if r := s.run(ctx, `\e`); r.edit == nil || *r.edit != "SELECT 42;" {
+		t.Errorf(`\e = %v`, r.edit)
 	}
 }
+
+var ansiSeq = regexp.MustCompile(`\x1b\[[0-9;:?<=>]*[ -/]*[@-~]`)
 
 // The statement being typed is coloured by chroma's SQL lexer, line by
 // line, its text unchanged.

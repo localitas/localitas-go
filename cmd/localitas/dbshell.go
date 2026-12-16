@@ -58,7 +58,7 @@ func dbshellMain(args []string, stdin *os.File, stdout, stderr io.Writer, connec
 	c, err := connect()
 	if err != nil {
 		fmt.Fprintf(stderr, "Error: %v\n", err)
-		return exitSQLError
+		return exitUnreachable
 	}
 	sess := &session{c: c, format: formatTable}
 	greeting := `localitas dbshell: \? for help, \q to quit.`

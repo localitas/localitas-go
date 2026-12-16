@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -14,11 +15,19 @@ import (
 
 // The exit codes of `localitas sql` (and of dbshell when it cannot start).
 const (
-	exitOK       = 0
-	exitSQLError = 1
-	exitUsage    = 2
-	exitNotFound = 3
+	exitOK          = 0
+	exitSQLError    = 1
+	exitUsage       = 2
+	exitNotFound    = 3
+	exitUnreachable = 4
 )
+
+// unreachableError is a core the command could not find or reach: no
+// CORE_URL or core.env, or no answer at its address. Exit 4.
+type unreachableError struct{ err error }
+
+func (e unreachableError) Error() string { return e.err.Error() }
+func (e unreachableError) Unwrap() error { return e.err }
 
 // usageError is a command used wrongly: exit 2.
 type usageError struct{ msg string }
@@ -32,8 +41,8 @@ type notFoundError struct{ msg string }
 func (e notFoundError) Error() string { return e.msg }
 
 // exitCode is the exit code err ends `localitas sql` with: core refusing the
-// caller the database (401, 403, 404) is 3, a usage error 2, any other
-// failure (the SQL, or core itself) 1.
+// caller the database (401, 403, 404) is 3, a usage error 2, core not found
+// or not answering 4, any other failure (the SQL, or core failing it) 1.
 func exitCode(err error) int {
 	if err == nil {
 		return exitOK
@@ -45,6 +54,11 @@ func exitCode(err error) int {
 	var notFound notFoundError
 	if errors.As(err, &notFound) {
 		return exitNotFound
+	}
+	var unreachable unreachableError
+	var urlErr *url.Error
+	if errors.As(err, &unreachable) || (errors.As(err, &urlErr) && !errors.Is(err, context.Canceled)) {
+		return exitUnreachable
 	}
 	var apiErr *client.APIError
 	if errors.As(err, &apiErr) {
