@@ -4,124 +4,216 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
+	"errors"
+	"net/url"
+	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	client "github.com/localitas/localitas-go"
 )
 
-// fakeDataAPI stands in for core's data API: it records which endpoint each
-// statement reached and answers as core does, refusing a write sent to query.
-type fakeDataAPI struct {
-	mu    sync.Mutex
-	calls []string
+// filesResult is a read as core answers it: numbers as json.Number, a NULL
+// as nil.
+func filesResult() stmtResult {
+	return stmtResult{Query: &client.SQLQueryResult{
+		Columns: []string{"id", "name", "size"},
+		Rows: [][]any{
+			{json.Number("1"), "a.txt", nil},
+			{json.Number("2"), `b, "c"`, json.Number("2.5")},
+		},
+	}}
 }
 
-func (f *fakeDataAPI) client(t *testing.T) *client.Client {
+func render(t *testing.T, r stmtResult, opts renderOptions) string {
 	t.Helper()
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /apps/data/api/databases/{db}/query", func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ SQL string }
-		json.NewDecoder(r.Body).Decode(&req)
-		f.record("query " + r.PathValue("db") + ": " + req.SQL)
-		if strings.Contains(strings.ToUpper(req.SQL), "INSERT") {
-			http.Error(w, `{"error":"write statements must be sent to the exec endpoint, which replicates them"}`, http.StatusBadRequest)
-			return
-		}
-		json.NewEncoder(w).Encode(client.SQLQueryResult{
-			Columns: []string{"id", "name", "size"},
-			Rows:    [][]interface{}{{float64(1), "a.txt", nil}, {float64(2), "b.txt", 2.5}},
+	var b bytes.Buffer
+	if err := renderResult(&b, r, opts); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// Every format, golden: JSON Lines documents, CSV/TSV with a header and
+// NULL as an empty field, psql's table with NULL shown and numbers
+// right-aligned, and expanded records.
+func TestRenderGolden(t *testing.T) {
+	write := stmtResult{Exec: &client.SQLExecResult{RowsAffected: 2, LastInsertID: 7}}
+	empty := stmtResult{Query: &client.SQLQueryResult{Columns: []string{"id"}}}
+	cases := []struct {
+		name string
+		r    stmtResult
+		opts renderOptions
+		want string
+	}{
+		{"json read", filesResult(), renderOptions{format: formatJSON}, `{"columns":["id","name","size"],"rows":[[1,"a.txt",null],[2,"b, \"c\"",2.5]],"row_count":2}` + "\n"},
+		{"json write", write, renderOptions{format: formatJSON}, `{"rows_affected":2,"last_insert_id":7}` + "\n"},
+		{"json empty", empty, renderOptions{format: formatJSON}, `{"columns":["id"],"rows":[],"row_count":0}` + "\n"},
+		{"csv read", filesResult(), renderOptions{format: formatCSV}, "id,name,size\n1,a.txt,\n2,\"b, \"\"c\"\"\",2.5\n"},
+		{"csv write", write, renderOptions{format: formatCSV}, "rows_affected,last_insert_id\n2,7\n"},
+		{"tsv read", filesResult(), renderOptions{format: formatTSV}, "id\tname\tsize\n1\ta.txt\t\n2\t\"b, \"\"c\"\"\"\t2.5\n"},
+		{"table read", filesResult(), renderOptions{format: formatTable}, " id |  name  | size\n" +
+			"----+--------+------\n" +
+			"  1 | a.txt  | NULL\n" +
+			"  2 | b, \"c\" |  2.5\n" +
+			"(2 rows)\n"},
+		{"table write", write, renderOptions{format: formatTable}, "OK (2 rows affected)\n"},
+		{"table one row", stmtResult{Query: &client.SQLQueryResult{Columns: []string{"n"}, Rows: [][]any{{json.Number("1")}}}}, renderOptions{format: formatTable}, " n\n---\n 1\n(1 row)\n"},
+		{"expanded", filesResult(), renderOptions{format: formatTable, expanded: true}, "-[ RECORD 1 ]\nid   | 1\nname | a.txt\nsize | NULL\n-[ RECORD 2 ]\nid   | 2\nname | b, \"c\"\nsize | 2.5\n(2 rows)\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := render(t, tc.r, tc.opts); got != tc.want {
+				t.Errorf("got\n%q\nwant\n%q", got, tc.want)
+			}
 		})
-	})
-	mux.HandleFunc("POST /apps/data/api/databases/{db}/exec", func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ SQL string }
-		json.NewDecoder(r.Body).Decode(&req)
-		f.record("exec " + r.PathValue("db") + ": " + req.SQL)
-		if strings.Contains(req.SQL, "nosuch") {
-			http.Error(w, `{"error":"no such table: nosuch"}`, http.StatusBadRequest)
-			return
+	}
+}
+
+func TestParseSQLArgs(t *testing.T) {
+	a, err := parseSQLArgs([]string{"--format", "csv", "--atomic", "-f", "x.sql", "notes"})
+	if err != nil || a.format != formatCSV || !a.atomic || a.file != "x.sql" || a.database != "notes" || len(a.sql) != 0 {
+		t.Fatalf("%+v %v", a, err)
+	}
+	a, err = parseSQLArgs([]string{"--format=json", "notes", "SELECT", "1"})
+	if err != nil || a.format != formatJSON || strings.Join(a.sql, " ") != "SELECT 1" {
+		t.Fatalf("%+v %v", a, err)
+	}
+	a, err = parseSQLArgs([]string{"notes", "SELECT", "-1"})
+	if err != nil || strings.Join(a.sql, " ") != "SELECT -1" {
+		t.Fatalf("SQL after the database is not read as flags: %+v %v", a, err)
+	}
+}
+
+// Usage errors exit 2 before core is reached; a terminal on stdin with no
+// SQL points at dbshell in one line instead of waiting for input; a core
+// that cannot be found exits 4.
+func TestSQLMain_UsageErrorsAndNoCore(t *testing.T) {
+	notReached := func() (*client.Client, error) {
+		t.Fatal("core was reached")
+		return nil, nil
+	}
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{nil, "a database name or ID is required"},
+		{[]string{"--format", "xml", "files", "SELECT 1"}, `--format "xml"`},
+		{[]string{"--nope", "files"}, "flag provided but not defined: -nope"},
+		{[]string{"-f", "x.sql", "files", "SELECT 1"}, "not both"},
+		{[]string{"-f", filepath.Join(t.TempDir(), "missing.sql"), "files"}, "no such file"},
+		{[]string{"files", "  "}, "no SQL to run"},
+	}
+	for _, tc := range cases {
+		var out, errs bytes.Buffer
+		code := sqlMain(context.Background(), tc.args, sqlIO{in: strings.NewReader(""), out: &out, outTTY: true, errw: &errs}, notReached)
+		if code != exitUsage || !strings.Contains(errs.String(), tc.want) {
+			t.Errorf("%q: exit %d, stderr %q, want 2 and %q", tc.args, code, errs.String(), tc.want)
 		}
-		json.NewEncoder(w).Encode(client.SQLExecResult{RowsAffected: 3})
+	}
+
+	var out, errs bytes.Buffer
+	code := sqlMain(context.Background(), []string{"files"}, sqlIO{in: strings.NewReader(""), inTTY: true, out: &out, outTTY: true, errw: &errs}, notReached)
+	if code != exitUsage || errs.String() != "Error: no SQL given; for an interactive shell run: localitas dbshell files\n" {
+		t.Errorf("terminal without SQL: exit %d, stderr %q", code, errs.String())
+	}
+
+	errs.Reset()
+	code = sqlMain(context.Background(), []string{"files", "SELECT 1"}, sqlIO{in: strings.NewReader(""), out: &out, errw: &errs}, func() (*client.Client, error) {
+		return nil, client.ErrNoCoreURL
 	})
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	return client.New(srv.URL).WithToken("admin-token")
+	var doc errorDoc
+	if code != exitUnreachable || json.Unmarshal(errs.Bytes(), &doc) != nil || !strings.Contains(doc.Error, "CORE_URL") {
+		t.Errorf("no core: exit %d, stderr %q", code, errs.String())
+	}
 }
 
-func (f *fakeDataAPI) record(call string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls = append(f.calls, call)
+// Exit codes: core refusing the database (401, 403, 404) is 3, core not
+// found or not answering 4, usage 2, any other failure 1.
+func TestExitCode(t *testing.T) {
+	refused := &url.Error{Op: "Post", URL: "http://127.0.0.1:1", Err: errors.New("connection refused")}
+	cases := []struct {
+		err  error
+		want int
+	}{
+		{nil, exitOK},
+		{&client.APIError{StatusCode: 400}, exitSQLError},
+		{&client.APIError{StatusCode: 401}, exitNotFound},
+		{&client.APIError{StatusCode: 403}, exitNotFound},
+		{&client.APIError{StatusCode: 404}, exitNotFound},
+		{&client.APIError{StatusCode: 500}, exitSQLError},
+		{&client.APIError{StatusCode: 503}, exitSQLError},
+		{refused, exitUnreachable},
+		{unreachableError{client.ErrNoCoreURL}, exitUnreachable},
+		{&url.Error{Op: "Post", URL: "x", Err: context.Canceled}, exitSQLError},
+		{errors.New("something else"), exitSQLError},
+		{usageError{"x"}, exitUsage},
+		{notFoundError{"x"}, exitNotFound},
+	}
+	for _, tc := range cases {
+		if got := exitCode(tc.err); got != tc.want {
+			t.Errorf("exitCode(%v) = %d, want %d", tc.err, got, tc.want)
+		}
+	}
+	if got := errorMessage(&client.APIError{StatusCode: 400, Body: `{"error":"no such table: x"}`}); got != "no such table: x" {
+		t.Errorf("errorMessage = %q", got)
+	}
+	if got := errorMessage(&client.APIError{StatusCode: 502}); got != "502 Bad Gateway" {
+		t.Errorf("errorMessage of an empty body = %q", got)
+	}
 }
 
-// A read goes to query and prints a table; a write goes to exec, which
-// replicates it, and prints the rows it changed.
-func TestSQL_ReadsAreQueriedAndWritesExecuted(t *testing.T) {
-	f := &fakeDataAPI{}
-	c := f.client(t)
-	var out bytes.Buffer
-
-	if err := runStatements(context.Background(), c, "sys_filesystem", "SELECT id, name, size FROM files; DROP TABLE IF EXISTS s3_credentials", &out); err != nil {
-		t.Fatal(err)
+// A database name matching several of the caller's is a usage error naming
+// them; one matching none is not found, naming the caller's.
+func TestDatabaseMessages(t *testing.T) {
+	dbs := []client.Database{{ID: "db_2", Name: "notes"}, {ID: "db_1", Name: "money"}}
+	if got := notFoundMessage("nope", dbs); got != `database "nope" not found, or not yours; yours: money (db_1), notes (db_2)` {
+		t.Errorf("not found = %q", got)
 	}
-	want := []string{"query sys_filesystem: SELECT id, name, size FROM files", "exec sys_filesystem: DROP TABLE IF EXISTS s3_credentials"}
-	if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
-		t.Errorf("calls = %q, want %q", f.calls, want)
+	if got := notFoundMessage("nope", nil); !strings.Contains(got, "you have no databases") {
+		t.Errorf("none = %q", got)
 	}
-	for _, line := range []string{"id  name   size", "1   a.txt  NULL", "2   b.txt  2.5", "(2 rows)", "OK (3 rows affected)"} {
-		if !strings.Contains(out.String(), line) {
-			t.Errorf("output lacks %q:\n%s", line, out.String())
+	for in, want := range map[string]bool{"db_01J": true, "sys_filesystem": true, "notes": false, "dbnotes": false} {
+		if looksLikeDatabaseID(in) != want {
+			t.Errorf("looksLikeDatabaseID(%q) != %v", in, want)
+		}
+	}
+	for in, want := range map[string]bool{"SELECT 1": true, "(SELECT 1)": true, "with x as (select 1) select * from x": true, "PRAGMA table_info(t)": true, "INSERT INTO t VALUES (1)": false, "": false} {
+		if readsOnly(in) != want {
+			t.Errorf("readsOnly(%q) != %v", in, want)
 		}
 	}
 }
 
-// A statement that starts like a read but writes (a CTE that inserts) is
-// sent to exec once query refuses it.
-func TestSQL_AWritingCTEGoesToExec(t *testing.T) {
-	f := &fakeDataAPI{}
-	var out bytes.Buffer
-
-	if err := runStatements(context.Background(), f.client(t), "db_1", "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", &out); err != nil {
-		t.Fatal(err)
+// Statements split at ';' outside strings, comments and trigger bodies; a
+// BEGIN that starts a statement is a statement of its own.
+func TestSplitSQL(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"SELECT 1; SELECT 'a;b'", []string{"SELECT 1", "SELECT 'a;b'"}},
+		{"BEGIN; INSERT INTO t VALUES (1); COMMIT;", []string{"BEGIN", "INSERT INTO t VALUES (1)", "COMMIT"}},
+		{"begin transaction;\nend;", []string{"begin transaction", "end"}},
+		{"CREATE TRIGGER tr AFTER INSERT ON t BEGIN UPDATE t SET x = CASE WHEN 1 THEN 2 END; DELETE FROM u; END; SELECT 2",
+			[]string{"CREATE TRIGGER tr AFTER INSERT ON t BEGIN UPDATE t SET x = CASE WHEN 1 THEN 2 END; DELETE FROM u; END", "SELECT 2"}},
+		{"SELECT 1 /* ; */; -- ;\nSELECT 2", []string{"SELECT 1", "SELECT 2"}},
 	}
-	if len(f.calls) != 2 || !strings.HasPrefix(f.calls[0], "query") || !strings.HasPrefix(f.calls[1], "exec") {
-		t.Errorf("calls = %q, want query then exec", f.calls)
+	for _, tc := range cases {
+		if got := splitSQL(tc.in); strings.Join(got, "|") != strings.Join(tc.want, "|") {
+			t.Errorf("splitSQL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
-	if !strings.Contains(out.String(), "OK (3 rows affected)") {
-		t.Errorf("output = %q", out.String())
-	}
-}
-
-// Statements piped in run as each one's ';' arrives, across lines; the
-// first failure stops a piped run.
-func TestSQLShell_RunsPipedStatementsAndStopsAtAFailure(t *testing.T) {
-	f := &fakeDataAPI{}
-	in := strings.NewReader("UPDATE files\n  SET name = 'x';\nDELETE FROM nosuch;\nDELETE FROM files;\n")
-	var out bytes.Buffer
-
-	err := runSQLShell(context.Background(), f.client(t), "sys_filesystem", in, &out, false)
-	if err == nil || !strings.Contains(err.Error(), "no such table") {
-		t.Fatalf("err = %v, want the failed statement's error", err)
-	}
-	want := []string{"exec sys_filesystem: UPDATE files\n  SET name = 'x'", "exec sys_filesystem: DELETE FROM nosuch"}
-	if strings.Join(f.calls, "|") != strings.Join(want, "|") {
-		t.Errorf("calls = %q, want %q", f.calls, want)
-	}
-}
-
-// Interactively a failed statement is reported and the shell goes on.
-func TestSQLShell_InteractiveKeepsGoingAfterAFailure(t *testing.T) {
-	f := &fakeDataAPI{}
-	in := strings.NewReader("DELETE FROM nosuch;\nSELECT id FROM files;\n")
-	var out bytes.Buffer
-
-	if err := runSQLShell(context.Background(), f.client(t), "sys_filesystem", in, &out, true); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.calls) != 2 || !strings.Contains(out.String(), "Error:") || !strings.Contains(out.String(), "(2 rows)") || !strings.Contains(out.String(), "sys_filesystem> ") {
-		t.Errorf("calls %q, output:\n%s", f.calls, out.String())
+	for in, want := range map[string]bool{
+		"SELECT 1;":         true,
+		"SELECT 1":          false,
+		"SELECT ';'":        false,
+		"SELECT 1; -- done": true,
+		"CREATE TRIGGER tr AFTER INSERT ON t BEGIN DELETE FROM u;": false,
+		"   ": false,
+	} {
+		if got := sqlComplete(in); got != want {
+			t.Errorf("sqlComplete(%q) = %v, want %v", in, got, want)
+		}
 	}
 }

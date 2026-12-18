@@ -1,164 +1,196 @@
 package main
 
 import (
-	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
-	"math"
-	"net/http"
 	"os"
 	"strings"
-	"text/tabwriter"
 
 	client "github.com/localitas/localitas-go"
+	"golang.org/x/term"
 )
 
-// sqlCommand runs `localitas sql <database_id> [statement]`: the statement
-// given, or else the statements read from stdin (a prompt when it is a
-// terminal). A database is any data-API database ID, or sys_<app> for a core
-// app's own database: its rows are people's, read with the machine's own
-// token (core.env), not a person's; an admin sees only its tables. Every write goes through the cluster's
-// exec endpoint, so it is replicated through Raft like any other.
-func sqlCommand(args []string) {
-	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "Usage: localitas sql <database_id> [statement]")
-		os.Exit(1)
-	}
-	dbID := args[0]
-	c := newClient()
-	ctx := context.Background()
+const sqlUsage = `Usage: localitas sql [flags] <database> [SQL...]
 
-	if len(args) > 1 {
-		if err := runStatements(ctx, c, dbID, strings.Join(args[1:], " "), os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, "Error:", err)
-			os.Exit(1)
-		}
-		return
-	}
-	stat, _ := os.Stdin.Stat()
-	interactive := stat != nil && stat.Mode()&os.ModeCharDevice != 0
-	if err := runSQLShell(ctx, c, dbID, os.Stdin, os.Stdout, interactive); err != nil {
-		fmt.Fprintln(os.Stderr, "Error:", err)
-		os.Exit(1)
+Runs SQL on a database and exits: for scripts and other programs. It never
+prompts; for an interactive shell use localitas dbshell.
+
+The SQL is the arguments, else the file -f names, else stdin. <database> is a
+database's name or ID (sys_<app> for a core app's, with the machine's token).
+
+Flags:
+  --format json|csv|tsv|table   Output format (default: table on a terminal, json otherwise)
+  -f, --file <file.sql>         Read the SQL from a file
+  --atomic                      Send every statement as one transaction: all apply or none
+
+Output: one document per statement. JSON is one object per line: a read is
+{"columns":[...],"rows":[[...]],"row_count":N}, a write {"rows_affected":N,"last_insert_id":N}.
+CSV and TSV write a header row; NULL is null in JSON and an empty field in CSV/TSV.
+
+Exit codes: 0 success, 1 SQL error (or core failed it), 2 usage error,
+3 database not found or not yours, 4 core not found or not answering.
+`
+
+// sqlIO is where `localitas sql` reads and writes, and whether stdin and
+// stdout are terminals.
+type sqlIO struct {
+	in     io.Reader
+	inTTY  bool
+	out    io.Writer
+	outTTY bool
+	errw   io.Writer
+}
+
+// stdSQLIO is the process's own stdin, stdout and stderr.
+func stdSQLIO() sqlIO {
+	return sqlIO{
+		in:     os.Stdin,
+		inTTY:  term.IsTerminal(int(os.Stdin.Fd())),
+		out:    os.Stdout,
+		outTTY: term.IsTerminal(int(os.Stdout.Fd())),
+		errw:   os.Stderr,
 	}
 }
 
-// runSQLShell runs the statements read from in, each once its closing ';'
-// is read. Interactively it prompts and keeps going after a failed
-// statement; otherwise the first failure stops it.
-func runSQLShell(ctx context.Context, c *client.Client, dbID string, in io.Reader, out io.Writer, interactive bool) error {
-	scanner := bufio.NewScanner(in)
-	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	var buf strings.Builder
-	prompt := func() {
-		if !interactive {
-			return
+// sqlCommand runs `localitas sql` and exits with its code.
+func sqlCommand(args []string) {
+	os.Exit(sqlMain(context.Background(), args, stdSQLIO(), func() (*client.Client, error) {
+		return coreClient(configPath)
+	}))
+}
+
+// sqlArgs are the parsed arguments of `localitas sql`.
+type sqlArgs struct {
+	format   string
+	file     string
+	atomic   bool
+	database string
+	sql      []string
+}
+
+// parseSQLArgs reads the flags, which come before <database>, and the
+// database and SQL after them. format is "" when --format is not given.
+func parseSQLArgs(args []string) (sqlArgs, error) {
+	var a sqlArgs
+	fs := flag.NewFlagSet("localitas sql", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&a.format, "format", "", "")
+	fs.StringVar(&a.file, "f", "", "")
+	fs.StringVar(&a.file, "file", "", "")
+	fs.BoolVar(&a.atomic, "atomic", false, "")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return a, err
 		}
-		if buf.Len() == 0 {
-			fmt.Fprintf(out, "%s> ", dbID)
-		} else {
-			fmt.Fprint(out, "   ...> ")
+		return a, usageError{err.Error()}
+	}
+	switch a.format {
+	case "", formatJSON, formatCSV, formatTSV, formatTable:
+	default:
+		return a, usageError{fmt.Sprintf("--format %q: want json, csv, tsv or table", a.format)}
+	}
+	rest := fs.Args()
+	if len(rest) == 0 {
+		return a, usageError{"a database name or ID is required"}
+	}
+	a.database, a.sql = rest[0], rest[1:]
+	if a.file != "" && len(a.sql) > 0 {
+		return a, usageError{"give the SQL as arguments or with -f, not both"}
+	}
+	return a, nil
+}
+
+// sqlMain runs `localitas sql` and returns its exit code.
+func sqlMain(ctx context.Context, args []string, sio sqlIO, connect func() (*client.Client, error)) int {
+	a, err := parseSQLArgs(args)
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprint(sio.out, sqlUsage)
+		return exitOK
+	}
+	format := a.format
+	if format == "" {
+		format = formatJSON
+		if sio.outTTY {
+			format = formatTable
 		}
 	}
-	prompt()
-	for scanner.Scan() {
-		buf.WriteString(scanner.Text())
-		buf.WriteByte('\n')
-		if strings.HasSuffix(strings.TrimSpace(buf.String()), ";") {
-			err := runStatements(ctx, c, dbID, buf.String(), out)
-			buf.Reset()
-			if err != nil {
-				if !interactive {
-					return err
-				}
-				fmt.Fprintln(out, "Error:", err)
+	fail := func(err error, statement int) int {
+		if format == formatJSON {
+			enc := json.NewEncoder(sio.errw)
+			enc.SetEscapeHTML(false)
+			enc.Encode(errorDoc{Error: errorMessage(err), Statement: statement})
+		} else {
+			if statement > 0 {
+				fmt.Fprintf(sio.errw, "Error in statement %d: %s\n", statement, errorMessage(err))
+			} else {
+				fmt.Fprintf(sio.errw, "Error: %s\n", errorMessage(err))
 			}
 		}
-		prompt()
+		return exitCode(err)
 	}
-	if err := scanner.Err(); err != nil {
-		return err
-	}
-	if strings.TrimSpace(buf.String()) != "" {
-		return runStatements(ctx, c, dbID, buf.String(), out)
-	}
-	return nil
-}
-
-// runStatements runs each statement in raw in order and prints its result.
-func runStatements(ctx context.Context, c *client.Client, dbID, raw string, out io.Writer) error {
-	for _, stmt := range splitSQL(raw) {
-		if err := runStatement(ctx, c, dbID, stmt, out); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// runStatement sends a read to the query endpoint and prints its rows, and
-// anything else to the exec endpoint, which replicates it. A read the server
-// finds writes (a CTE that inserts) goes to exec.
-func runStatement(ctx context.Context, c *client.Client, dbID, stmt string, out io.Writer) error {
-	if readsOnly(stmt) {
-		res, err := c.SQLQuery(ctx, dbID, stmt)
-		if err == nil {
-			printRows(out, res)
-			return nil
-		}
-		var apiErr *client.APIError
-		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || !strings.Contains(apiErr.Body, "exec endpoint") {
-			return err
-		}
-	}
-	res, err := c.SQLExec(ctx, dbID, stmt)
 	if err != nil {
-		return err
+		return fail(usageError{err.Error() + " (localitas sql -h for usage)"}, 0)
 	}
-	fmt.Fprintf(out, "OK (%d rows affected)\n", res.RowsAffected)
-	return nil
-}
 
-// readsOnly reports whether stmt starts the way a read does.
-func readsOnly(stmt string) bool {
-	fields := strings.Fields(stmt)
-	if len(fields) == 0 {
-		return false
+	raw, err := readSQL(a, sio)
+	if err != nil {
+		return fail(err, 0)
 	}
-	switch strings.ToUpper(strings.TrimLeft(fields[0], "(")) {
-	case "SELECT", "PRAGMA", "EXPLAIN", "WITH", "VALUES":
-		return true
+	stmts := splitSQL(raw)
+	if len(stmts) == 0 {
+		return fail(usageError{"no SQL to run"}, 0)
 	}
-	return false
-}
 
-// printRows prints a query result as an aligned table and its row count.
-func printRows(out io.Writer, res *client.SQLQueryResult) {
-	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, strings.Join(res.Columns, "\t"))
-	for _, row := range res.Rows {
-		cells := make([]string, len(row))
-		for i, v := range row {
-			cells[i] = formatValue(v)
+	c, err := connect()
+	if err != nil {
+		return fail(unreachableError{err}, 0)
+	}
+	db, err := resolveDatabase(ctx, c, a.database)
+	if err != nil {
+		return fail(err, 0)
+	}
+	opts := renderOptions{format: format}
+	if a.atomic {
+		res, err := runAtomic(ctx, c, db.ID, stmts)
+		if err != nil {
+			return fail(err, 0)
 		}
-		fmt.Fprintln(tw, strings.Join(cells, "\t"))
+		if err := renderResult(sio.out, res, opts); err != nil {
+			return fail(err, 0)
+		}
+		return exitOK
 	}
-	tw.Flush()
-	fmt.Fprintf(out, "(%d rows)\n", len(res.Rows))
+	for i, stmt := range stmts {
+		res, err := runStatement(ctx, c, db.ID, stmt)
+		if err != nil {
+			return fail(err, i+1)
+		}
+		if err := renderResult(sio.out, res, opts); err != nil {
+			return fail(err, i+1)
+		}
+	}
+	return exitOK
 }
 
-// formatValue prints a JSON-decoded value as SQLite would show it.
-func formatValue(v interface{}) string {
-	switch x := v.(type) {
-	case nil:
-		return "NULL"
-	case float64:
-		if x == math.Trunc(x) && math.Abs(x) < 1<<53 {
-			return fmt.Sprintf("%d", int64(x))
+// readSQL is the SQL to run: the arguments, else the file, else stdin. A
+// terminal on stdin with neither is a person who wants the shell.
+func readSQL(a sqlArgs, sio sqlIO) (string, error) {
+	switch {
+	case len(a.sql) > 0:
+		return strings.Join(a.sql, " "), nil
+	case a.file != "":
+		b, err := os.ReadFile(a.file)
+		if err != nil {
+			return "", usageError{err.Error()}
 		}
-		return fmt.Sprintf("%g", x)
-	default:
-		return fmt.Sprint(x)
+		return string(b), nil
+	case sio.inTTY:
+		return "", usageError{"no SQL given; for an interactive shell run: localitas dbshell " + a.database}
 	}
+	b, err := io.ReadAll(sio.in)
+	return string(b), err
 }
