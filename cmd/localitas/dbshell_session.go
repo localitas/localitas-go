@@ -364,6 +364,7 @@ Databases and tables
   \l                 list your databases (SHOW DATABASES)
   \c <name or ID>    connect to another database (USE <name>)
   \dt                list tables (SHOW TABLES)
+  \dtS               list tables with those Localitas keeps (search, replication)
   \d <table>         columns, foreign keys and indexes of a table (DESCRIBE <table>)
 
 Display
@@ -396,10 +397,12 @@ func (s *session) meta(ctx context.Context, m metaCommand, o *shellOut, reply *s
 	case "c", "connect":
 		s.connect(ctx, m, o, reply)
 	case "dt":
-		s.listTables(ctx, o)
+		s.listTables(ctx, o, false)
+	case "dtS":
+		s.listTables(ctx, o, true)
 	case "d":
 		if len(m.args) == 0 {
-			s.listTables(ctx, o)
+			s.listTables(ctx, o, false)
 			return
 		}
 		s.describe(ctx, unquoteIdent(m.args[0]), o)
@@ -565,10 +568,21 @@ func (s *session) query(ctx context.Context, sql string, args ...any) (*client.S
 	return s.c.SQLQuery(ctx, s.db.ID, sql, args...)
 }
 
-const tablesSQL = `SELECT name AS "Name", type AS "Type" FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name`
+// localitasTables leaves out the tables Localitas keeps in a database for
+// itself (its search index, its replication record), as psql's \dt leaves
+// out the system catalogs; \dtS lists them too.
+const localitasTables = `name NOT LIKE '\_data\_search%' ESCAPE '\' AND name NOT LIKE '\_raft\_%' ESCAPE '\'`
 
-func (s *session) listTables(ctx context.Context, o *shellOut) {
-	res, err := s.query(ctx, tablesSQL)
+const allTablesSQL = `SELECT name AS "Name", type AS "Type" FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name`
+
+const tablesSQL = `SELECT name AS "Name", type AS "Type" FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' AND ` + localitasTables + ` ORDER BY name`
+
+func (s *session) listTables(ctx context.Context, o *shellOut, all bool) {
+	q := tablesSQL
+	if all {
+		q = allTablesSQL
+	}
+	res, err := s.query(ctx, q)
 	if err != nil {
 		o.fail(err)
 		return
