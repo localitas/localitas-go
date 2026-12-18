@@ -568,14 +568,17 @@ func (s *session) query(ctx context.Context, sql string, args ...any) (*client.S
 	return s.c.SQLQuery(ctx, s.db.ID, sql, args...)
 }
 
-// localitasTables leaves out the tables Localitas keeps in a database for
-// itself (its search index, its replication record), as psql's \dt leaves
-// out the system catalogs; \dtS lists them too.
-const localitasTables = `name NOT LIKE '\_data\_search%' ESCAPE '\' AND name NOT LIKE '\_raft\_%' ESCAPE '\'`
+// notLocalitasTable leaves out, by its name column, the tables Localitas
+// keeps in a database for itself (its search index, its replication
+// record), as psql's \dt leaves out the system catalogs; \dtS lists them
+// too.
+func notLocalitasTable(col string) string {
+	return col + ` NOT LIKE '\_data\_search%' ESCAPE '\' AND ` + col + ` NOT LIKE '\_raft\_%' ESCAPE '\'`
+}
 
 const allTablesSQL = `SELECT name AS "Name", type AS "Type" FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name`
 
-const tablesSQL = `SELECT name AS "Name", type AS "Type" FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' AND ` + localitasTables + ` ORDER BY name`
+var tablesSQL = `SELECT name AS "Name", type AS "Type" FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' AND ` + notLocalitasTable("name") + ` ORDER BY name`
 
 func (s *session) listTables(ctx context.Context, o *shellOut, all bool) {
 	q := tablesSQL
