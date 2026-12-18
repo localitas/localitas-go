@@ -17,7 +17,7 @@ type schemaInfo struct {
 	databases []string
 }
 
-const schemaSQL = `SELECT m.name, p.name FROM sqlite_master m, pragma_table_info(m.name) p WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite_%' ORDER BY m.name, p.cid`
+const schemaSQL = `SELECT m.name, p.name FROM sqlite_master m, pragma_table_info(m.name) p WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite_%' AND m.` + localitasTables + ` ORDER BY m.name, p.cid`
 
 // loadSchema reads the tables and columns of dbID (none when dbID is
 // empty) and the caller's databases.
