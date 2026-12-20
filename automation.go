@@ -35,7 +35,11 @@ type AutomationRun struct {
 }
 
 type Automation struct {
-	ID          string `json:"id"`
+	ID string `json:"id"`
+	// JobKey is the key a job was declared under (its app's cron.json or
+	// events.json); empty for a person's own automation. Trigger takes it
+	// in place of the ID.
+	JobKey      string `json:"job_key,omitempty"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	TriggerType string `json:"trigger_type,omitempty"`
@@ -67,9 +71,11 @@ func (a *AutomationClient) Create(ctx context.Context, req CreateAutomationReque
 	return &out, nil
 }
 
+// Trigger runs the automation automationID names now: its ID, or, for a
+// job an app declared, the key it was declared under.
 func (a *AutomationClient) Trigger(ctx context.Context, automationID string) (*AutomationRun, error) {
 	var run AutomationRun
-	err := a.client.do(ctx, "POST", fmt.Sprintf("/apps/automation/api/automations/%s/trigger", automationID), nil, &run)
+	err := a.client.do(ctx, "POST", fmt.Sprintf("/apps/automation/api/automations/%s/trigger", url.PathEscape(automationID)), nil, &run)
 	if err != nil {
 		return nil, err
 	}
