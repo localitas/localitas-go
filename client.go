@@ -860,11 +860,21 @@ type CreateNotificationRequest struct {
 	Level   string `json:"level"`
 	Title   string `json:"title"`
 	Message string `json:"message"`
+	// Delivery is how the notification reaches its people beyond their
+	// inbox: DeliveryPush also sends it to each one's Pushover, DeliverySilent
+	// shows no toast; empty shows it as usual.
+	Delivery string `json:"delivery,omitempty"`
 	// To names whose inbox the notification is for. A person's token may
 	// leave it out: it goes to their own inbox. The node's own token has no
 	// inbox and must name one.
 	To *NotificationRecipient `json:"to,omitempty"`
 }
+
+// The ways a notification is delivered (CreateNotificationRequest.Delivery).
+const (
+	DeliveryPush   = "push"
+	DeliverySilent = "silent"
+)
 
 // NotificationRecipient is one of: a person, or everyone who is an admin.
 type NotificationRecipient struct {
