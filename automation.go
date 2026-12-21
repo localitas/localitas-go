@@ -39,7 +39,13 @@ type Automation struct {
 	// JobKey is the key a job was declared under (its app's cron.json or
 	// events.json); empty for a person's own automation. Trigger takes it
 	// in place of the ID.
-	JobKey      string `json:"job_key,omitempty"`
+	JobKey string `json:"job_key,omitempty"`
+	// AppID is the app whose cron.json or events.json declared the job, by
+	// its internal ID, core's own apps too; empty for a person's own
+	// automation. App is that app's name when it registered the job, for
+	// display.
+	AppID       string `json:"app_id,omitempty"`
+	App         string `json:"app,omitempty"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	TriggerType string `json:"trigger_type,omitempty"`
