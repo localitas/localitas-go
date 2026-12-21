@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	client "github.com/localitas/localitas-go"
 )
@@ -16,6 +17,7 @@ import (
 const appStoreUsage = `Usage: localitas app-store <subcommand>
 
   list                       The installed apps
+  status                     Whether each app's instance on each node takes requests, and why not
   show <app>                 One app, with its compose file
   install --name <name> --port <port> --compose <file> [--id <app id>]
           [--display-name <text>] [--icon <text>] [--node <id>]... [--auto-start] [--start] [--preview]
@@ -66,6 +68,8 @@ func appStoreCommand(ctx context.Context, c *client.Client, args []string, in io
 	switch args[0] {
 	case "list":
 		return appStoreList(ctx, c, out)
+	case "status":
+		return appStoreStatus(ctx, c, out)
 	case "show":
 		return appStoreOne(ctx, c, rest, func(app *client.AppStoreApp) error { return printAppStoreApp(out, app, true) })
 	case "install":
@@ -142,6 +146,44 @@ func appStoreList(ctx context.Context, c *client.Client, out io.Writer) error {
 		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\n", app.Name, app.Status, app.Port, nodes, app.ID)
 	}
 	return w.Flush()
+}
+
+// appStoreStatus prints each node's instance of each app: ready (it takes
+// requests) or not, since when, and why not; then each node that did not
+// answer.
+func appStoreStatus(ctx context.Context, c *client.Client, out io.Writer) error {
+	s, err := c.Supervision(ctx)
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "APP\tNODE\tSTATE\tSINCE\tREASON")
+	rows := 0
+	var silent []string
+	for _, node := range s.Nodes {
+		if node.Error != "" {
+			silent = append(silent, node.NodeID+": "+node.Error)
+			continue
+		}
+		for _, in := range node.Instances {
+			state, reason := "ready", "-"
+			if !in.Ready {
+				state, reason = "not ready", in.Reason
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", in.App, in.NodeID, state, in.Since.Local().Format(time.DateTime), reason)
+			rows++
+		}
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if rows == 0 {
+		fmt.Fprintln(out, "No app instances.")
+	}
+	for _, s := range silent {
+		fmt.Fprintln(out, "Node not answering: "+s)
+	}
+	return nil
 }
 
 func printAppStoreApp(out io.Writer, app *client.AppStoreApp, withCompose bool) error {
