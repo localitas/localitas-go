@@ -52,6 +52,10 @@ type Automation struct {
 	IsEnabled   bool   `json:"is_enabled,omitempty"`
 	// NodeID is the node a local_only automation runs on.
 	NodeID string `json:"node_id,omitempty"`
+	// InactiveSince is when the job's app stopped listing it, nil while it
+	// lists it: an inactive job keeps its runs and does not run until its
+	// app lists it again or an admin deletes it.
+	InactiveSince *time.Time `json:"inactive_since,omitempty"`
 }
 
 func (a *AutomationClient) List(ctx context.Context) ([]Automation, error) {
