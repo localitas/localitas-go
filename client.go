@@ -35,6 +35,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // ErrNoCoreURL is the error of Default, and of every call of a client that
@@ -728,9 +729,39 @@ type vaultCredentialRequest struct {
 	URL          string            `json:"url"`
 }
 
+// ErrNotText is a value refused before it is sent: a store that keeps text
+// (a vault secret, a cache value) was given bytes that are not valid UTF-8,
+// which JSON would carry as U+FFFD. Core answers 400 for one that arrives.
+// Keep bytes as text: base64 or hex them.
+var ErrNotText = errors.New("not text: the bytes are not valid UTF-8 (base64 or hex them)")
+
+// checkCredentialText refuses a credential whose name, URL or a secret's
+// key or value is not text: vault secrets are text, as HashiCorp Vault's KV
+// values are JSON strings.
+func checkCredentialText(name, credURL string, data map[string]string) error {
+	if !utf8.ValidString(name) {
+		return fmt.Errorf("%w: the credential's name", ErrNotText)
+	}
+	if !utf8.ValidString(credURL) {
+		return fmt.Errorf("%w: the credential's URL", ErrNotText)
+	}
+	for k, v := range data {
+		if !utf8.ValidString(k) {
+			return fmt.Errorf("%w: a secret's key %q", ErrNotText, k)
+		}
+		if !utf8.ValidString(v) {
+			return fmt.Errorf("%w: the secret %q", ErrNotText, k)
+		}
+	}
+	return nil
+}
+
 // VaultCreateCredential creates a new encrypted credential holding the
-// secret key-value pairs data.
+// secret key-value pairs data, which are text (ErrNotText).
 func (c *Client) VaultCreateCredential(ctx context.Context, name, credURL string, keychainSync bool, data map[string]string) (*VaultCredentialSummary, error) {
+	if err := checkCredentialText(name, credURL, data); err != nil {
+		return nil, err
+	}
 	var out VaultCredentialSummary
 	if err := c.do(ctx, "POST", "/apps/vault/api/credentials", vaultCredentialRequest{
 		Data: data, KeychainSync: keychainSync, Name: name, URL: credURL,
@@ -742,6 +773,9 @@ func (c *Client) VaultCreateCredential(ctx context.Context, name, credURL string
 
 // VaultUpdateCredential updates an existing credential's name, URL, and secret data.
 func (c *Client) VaultUpdateCredential(ctx context.Context, publicID, name, credURL string, keychainSync bool, data map[string]string) error {
+	if err := checkCredentialText(name, credURL, data); err != nil {
+		return err
+	}
 	return c.do(ctx, "PUT", "/apps/vault/api/credentials/"+url.PathEscape(publicID), vaultCredentialRequest{
 		Data: data, KeychainSync: keychainSync, Name: name, URL: credURL,
 	}, nil)
@@ -758,6 +792,9 @@ type vaultSecretsRequest struct {
 // needs both sides: the owner shares the credential with Localitas at
 // write, and a role opens it to the job at write.
 func (c *Client) VaultUpdateSecrets(ctx context.Context, publicID string, data map[string]string) error {
+	if err := checkCredentialText("", "", data); err != nil {
+		return err
+	}
 	return c.do(ctx, "PUT", "/apps/vault/api/credentials/"+url.PathEscape(publicID)+"/secrets", vaultSecretsRequest{Data: data}, nil)
 }
 

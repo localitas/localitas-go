@@ -2,9 +2,11 @@ package client
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,6 +61,33 @@ func TestVaultCredentialBodies_WireShape(t *testing.T) {
 	})
 	if want := `{"data":{"nt_hash":"ab12"}}`; secretsOnly != want {
 		t.Errorf("secrets body = %s\nwant %s", secretsOnly, want)
+	}
+}
+
+// A credential whose name, URL or a secret's key or value is not UTF-8 is
+// refused before anything is sent: vault secrets are text.
+func TestVaultCredentials_RefuseSecretsThatAreNotText(t *testing.T) {
+	var sent atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { sent.Add(1) }))
+	defer ts.Close()
+	c := New(ts.URL)
+	ctx := context.Background()
+	for _, secrets := range []map[string]string{{"key": "\xff"}, {"\xc3\x28": "v"}, {"key": "a\xed\xa0\x80b"}} {
+		if _, err := c.VaultCreateCredential(ctx, "n", "", false, secrets); !errors.Is(err, ErrNotText) {
+			t.Errorf("create %q: %v, want ErrNotText", secrets, err)
+		}
+		if err := c.VaultUpdateCredential(ctx, "p1", "n", "", false, secrets); !errors.Is(err, ErrNotText) {
+			t.Errorf("update %q: %v, want ErrNotText", secrets, err)
+		}
+		if err := c.VaultUpdateSecrets(ctx, "p1", secrets); !errors.Is(err, ErrNotText) {
+			t.Errorf("update secrets %q: %v, want ErrNotText", secrets, err)
+		}
+	}
+	if _, err := c.VaultCreateCredential(ctx, "n\xff", "", false, map[string]string{"k": "v"}); !errors.Is(err, ErrNotText) {
+		t.Errorf("a name that is not text: %v, want ErrNotText", err)
+	}
+	if n := sent.Load(); n != 0 {
+		t.Fatalf("%d refused calls reached core", n)
 	}
 }
 

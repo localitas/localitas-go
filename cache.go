@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // CacheRef is a reference to a named cache. It provides Redis-like methods
@@ -109,6 +110,29 @@ func (c *Client) cacheDo(ctx context.Context, method, path string, body, out any
 	return nil
 }
 
+// ErrInvalidCacheKey is a key refused before it is sent: "." and ".." are
+// a URL's dot segments, which a client or server resolves away (RFC 3986
+// §5.2.4), so a request for them reaches another key. Core answers 400 for
+// them; Google Cloud Storage forbids the object names "." and ".." alike.
+var ErrInvalidCacheKey = errors.New(`a cache key cannot be "." or ".."`)
+
+// checkKey refuses the keys no URL can name.
+func checkKey(key string) error {
+	if key == "." || key == ".." {
+		return fmt.Errorf("%w: %q", ErrInvalidCacheKey, key)
+	}
+	return nil
+}
+
+// checkValue refuses a key's value that is not text: the cache keeps text,
+// and JSON would carry bytes that are not UTF-8 as U+FFFD.
+func checkValue(key, value string) error {
+	if !utf8.ValidString(value) {
+		return fmt.Errorf("%w: the value of cache key %q", ErrNotText, key)
+	}
+	return nil
+}
+
 func (r *CacheRef) path(segments ...string) string {
 	var b strings.Builder
 	b.WriteString("/apps/cache/api/caches/")
@@ -158,6 +182,9 @@ type cacheValueResult struct {
 // Get returns the value for a key. Returns an APIError with status 404
 // if the key doesn't exist or has expired.
 func (r *CacheRef) Get(ctx context.Context, key string) (string, error) {
+	if err := checkKey(key); err != nil {
+		return "", err
+	}
 	var out CacheKeyValue
 	if err := r.client.cacheDo(ctx, "GET", r.path("keys", key), nil, &out); err != nil {
 		return "", err
@@ -170,6 +197,9 @@ func (r *CacheRef) Get(ctx context.Context, key string) (string, error) {
 // which may not yet hold a write made through another node a moment ago.
 // Use it where a stale value is wrong, such as a count of failed logons.
 func (r *CacheRef) GetConsistent(ctx context.Context, key string) (string, error) {
+	if err := checkKey(key); err != nil {
+		return "", err
+	}
 	var out CacheKeyValue
 	if err := r.client.cacheDo(ctx, "GET", r.path("keys", key)+"?consistent=true", nil, &out); err != nil {
 		return "", err
@@ -177,13 +207,23 @@ func (r *CacheRef) GetConsistent(ctx context.Context, key string) (string, error
 	return out.Value, nil
 }
 
-// Set stores a value with an optional TTL. Pass 0 for no expiry.
+// Set stores a value with an optional TTL. Pass 0 for no expiry. The value
+// is text: one that is not valid UTF-8 is refused with ErrNotText.
 func (r *CacheRef) Set(ctx context.Context, key, value string, ttl time.Duration) error {
+	if err := checkKey(key); err != nil {
+		return err
+	}
+	if err := checkValue(key, value); err != nil {
+		return err
+	}
 	return r.client.cacheDo(ctx, "PUT", r.path("keys", key), cacheValueRequest{Value: value, TTL: ttlSeconds(ttl)}, nil)
 }
 
 // Del removes a key from the cache. Deleting an absent key is not an error.
 func (r *CacheRef) Del(ctx context.Context, key string) error {
+	if err := checkKey(key); err != nil {
+		return err
+	}
 	return r.client.cacheDo(ctx, "DELETE", r.path("keys", key), nil, nil)
 }
 
@@ -197,6 +237,9 @@ func (r *CacheRef) Incr(ctx context.Context, key string) (int64, error) {
 // IncrBy atomically increments a key's integer value by delta and returns
 // the new value. A delta of 0 reads the value without changing it.
 func (r *CacheRef) IncrBy(ctx context.Context, key string, delta int64) (int64, error) {
+	if err := checkKey(key); err != nil {
+		return 0, err
+	}
 	var out CacheCounter
 	if err := r.client.cacheDo(ctx, "POST", r.path("keys", "incr", key), cacheDeltaRequest{Delta: delta}, &out); err != nil {
 		return 0, err
@@ -233,6 +276,9 @@ func (r *CacheRef) Stats(ctx context.Context) (*CacheStats, error) {
 // expiry, -2s if the key doesn't exist or has expired. Any other failure,
 // including an unknown cache, is returned as an error.
 func (r *CacheRef) TTL(ctx context.Context, key string) (time.Duration, error) {
+	if err := checkKey(key); err != nil {
+		return 0, err
+	}
 	var out CacheKeyValue
 	err := r.client.cacheDo(ctx, "GET", r.path("keys", key), nil, &out)
 	if isKeyMiss(err) {
@@ -247,6 +293,9 @@ func (r *CacheRef) TTL(ctx context.Context, key string) (time.Duration, error) {
 // Expire sets or updates the TTL on an existing key. Returns an APIError
 // with status 404 if the key doesn't exist, 400 if ttl is not positive.
 func (r *CacheRef) Expire(ctx context.Context, key string, ttl time.Duration) error {
+	if err := checkKey(key); err != nil {
+		return err
+	}
 	return r.client.cacheDo(ctx, "POST", r.path("keys", "expire", key), cacheTTLRequest{TTL: ttlSeconds(ttl)}, nil)
 }
 
@@ -257,6 +306,12 @@ func (r *CacheRef) Expire(ctx context.Context, key string, ttl time.Duration) er
 //	acquired, _ := cache.SetNX(ctx, "lock:resource", "owner-id", 30*time.Second)
 //	if acquired { /* got the lock */ }
 func (r *CacheRef) SetNX(ctx context.Context, key, value string, ttl time.Duration) (bool, error) {
+	if err := checkKey(key); err != nil {
+		return false, err
+	}
+	if err := checkValue(key, value); err != nil {
+		return false, err
+	}
 	var out CacheSetNX
 	if err := r.client.cacheDo(ctx, "POST", r.path("keys", "setnx", key), cacheValueRequest{Value: value, TTL: ttlSeconds(ttl)}, &out); err != nil {
 		return false, err
@@ -267,6 +322,12 @@ func (r *CacheRef) SetNX(ctx context.Context, key, value string, ttl time.Durati
 // GetSet atomically sets a key to a new value and returns the old value.
 // Returns ("", false, nil) if the key didn't exist.
 func (r *CacheRef) GetSet(ctx context.Context, key, value string, ttl time.Duration) (string, bool, error) {
+	if err := checkKey(key); err != nil {
+		return "", false, err
+	}
+	if err := checkValue(key, value); err != nil {
+		return "", false, err
+	}
 	var out CacheGetSet
 	if err := r.client.cacheDo(ctx, "POST", r.path("keys", "getset", key), cacheValueRequest{Value: value, TTL: ttlSeconds(ttl)}, &out); err != nil {
 		return "", false, err
@@ -280,6 +341,9 @@ func (r *CacheRef) GetSet(ctx context.Context, key, value string, ttl time.Durat
 //	count, _ := cache.IncrWithTTL(ctx, "rate:ip:1.2.3.4", 1, 60*time.Second)
 //	if count > 100 { /* rate limited */ }
 func (r *CacheRef) IncrWithTTL(ctx context.Context, key string, delta int64, ttl time.Duration) (int64, error) {
+	if err := checkKey(key); err != nil {
+		return 0, err
+	}
 	var out CacheCounter
 	if err := r.client.cacheDo(ctx, "POST", r.path("keys", "incrttl", key), cacheDeltaTTLRequest{Delta: delta, TTL: ttlSeconds(ttl)}, &out); err != nil {
 		return 0, err
