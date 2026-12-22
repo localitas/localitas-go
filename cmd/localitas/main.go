@@ -12,10 +12,22 @@ import (
 	"time"
 
 	client "github.com/localitas/localitas-go"
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/localitas/localitas-go/sqlfunc"
+	sqlite3 "github.com/mattn/go-sqlite3"
 )
 
 var configPath string
+
+// checkDriver is SQLite with the functions core's databases know beyond
+// stock SQLite (sqlfunc): migrate check runs a migration with the
+// functions core will run it with.
+const checkDriver = "sqlite3_localitas_check"
+
+func init() {
+	sql.Register(checkDriver, &sqlite3.SQLiteDriver{ConnectHook: func(c *sqlite3.SQLiteConn) error {
+		return sqlfunc.Register(c, sqlfunc.Stock)
+	}})
+}
 
 func main() {
 	args := os.Args[1:]
@@ -205,12 +217,15 @@ func migrateCheck() {
 		return
 	}
 
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open(checkDriver, ":memory:")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error opening in-memory db: %v\n", err)
 		os.Exit(1)
 	}
 	defer db.Close()
+	// Each connection to :memory: is a database of its own: the migrations
+	// build one schema on one.
+	db.SetMaxOpenConns(1)
 
 	hasErrors := false
 	for _, f := range files {
@@ -242,21 +257,34 @@ func migrateCheck() {
 	fmt.Printf("\nAll %d migrations pass syntax check.\n", len(files))
 }
 
-func migrateStatus() {
-	appName := detectAppName()
-	dbID := "sys_" + appName
-	c := newClient()
-	ctx := context.Background()
-
-	migrations, err := c.ListDatabaseMigrations(ctx, dbID)
+// appMigrations is the ID of the app's database, as the app's Install
+// opens it (CreateSystemDatabase by the app's name), and the migrations
+// applied to it by file name, the version Install records them by: a
+// migration this command applied is one Install skips, and the other way
+// round.
+func appMigrations(ctx context.Context, c *client.Client) (string, map[string]bool, error) {
+	db, err := c.CreateSystemDatabase(ctx, detectAppName())
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error listing migrations: %v\n", err)
-		os.Exit(1)
+		return "", nil, fmt.Errorf("the app's database: %w", err)
 	}
+	list, err := c.ListDatabaseMigrations(ctx, db.ID)
+	if err != nil {
+		return "", nil, fmt.Errorf("listing migrations: %w", err)
+	}
+	applied := make(map[string]bool, len(list))
+	for _, m := range list {
+		if m.RolledBackAt == nil {
+			applied[m.Version] = true
+		}
+	}
+	return db.ID, applied, nil
+}
 
-	applied := make(map[string]bool)
-	for _, m := range migrations {
-		applied[m.Version] = true
+func migrateStatus() {
+	_, applied, err := appMigrations(context.Background(), newClient())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
 	}
 
 	files, err := findMigrationFiles()
@@ -267,9 +295,8 @@ func migrateStatus() {
 
 	pending := 0
 	for _, f := range files {
-		version, _, _ := parseFilename(filepath.Base(f))
 		status := "applied"
-		if !applied[version] {
+		if !applied[filepath.Base(f)] {
 			status = "pending"
 			pending++
 		}
@@ -280,19 +307,12 @@ func migrateStatus() {
 }
 
 func migrateRun() {
-	appName := detectAppName()
-	dbID := "sys_" + appName
 	c := newClient()
 	ctx := context.Background()
-
-	applied, err := c.ListDatabaseMigrations(ctx, dbID)
+	dbID, applied, err := appMigrations(ctx, c)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error listing migrations: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
-	}
-	appliedSet := make(map[string]bool)
-	for _, m := range applied {
-		appliedSet[m.Version] = true
 	}
 
 	files, err := findMigrationFiles()
@@ -303,12 +323,13 @@ func migrateRun() {
 
 	ran := 0
 	for _, f := range files {
-		version, name, err := parseFilename(filepath.Base(f))
+		version := filepath.Base(f)
+		name, err := migrationName(version)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "  SKIP  %s: %v\n", filepath.Base(f), err)
+			fmt.Fprintf(os.Stderr, "  SKIP  %s: %v\n", version, err)
 			continue
 		}
-		if appliedSet[version] {
+		if applied[version] {
 			continue
 		}
 
@@ -413,15 +434,15 @@ var (
 	legacyPattern    = regexp.MustCompile(`^(\d+)_(.+)\.sql$`)
 )
 
-func parseFilename(filename string) (string, string, error) {
+// migrationName is the name a migration's file name gives it.
+func migrationName(filename string) (string, error) {
 	if matches := timestampPattern.FindStringSubmatch(filename); matches != nil {
-		version := fmt.Sprintf("%s-%s-%s", matches[1], matches[2], matches[3])
-		return version, matches[4], nil
+		return matches[4], nil
 	}
 	if matches := legacyPattern.FindStringSubmatch(filename); matches != nil {
-		return matches[1], matches[2], nil
+		return matches[2], nil
 	}
-	return "", "", fmt.Errorf("invalid migration filename: %s", filename)
+	return "", fmt.Errorf("invalid migration filename: %s", filename)
 }
 
 func sanitizeName(name string) string {
