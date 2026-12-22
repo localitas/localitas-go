@@ -313,6 +313,45 @@ func TestCacheRef_KeysAreEscaped(t *testing.T) {
 	}
 }
 
+// The keys "." and "..", which a URL cannot name, and a value that is not
+// UTF-8 are refused before anything is sent.
+func TestCacheRef_RefusesDotKeysAndValuesThatAreNotText(t *testing.T) {
+	f := newCacheFake(t)
+	c := f.client.Cache("test")
+	ctx := context.Background()
+	keyCalls := func(key, value string) map[string]func() error {
+		return map[string]func() error{
+			"Get":           func() error { _, err := c.Get(ctx, key); return err },
+			"GetConsistent": func() error { _, err := c.GetConsistent(ctx, key); return err },
+			"TTL":           func() error { _, err := c.TTL(ctx, key); return err },
+			"Set":           func() error { return c.Set(ctx, key, value, 0) },
+			"Del":           func() error { return c.Del(ctx, key) },
+			"IncrBy":        func() error { _, err := c.IncrBy(ctx, key, 1); return err },
+			"IncrWithTTL":   func() error { _, err := c.IncrWithTTL(ctx, key, 1, time.Minute); return err },
+			"Expire":        func() error { return c.Expire(ctx, key, time.Minute) },
+			"SetNX":         func() error { _, err := c.SetNX(ctx, key, value, 0); return err },
+			"GetSet":        func() error { _, _, err := c.GetSet(ctx, key, value, 0); return err },
+		}
+	}
+	for _, key := range []string{".", ".."} {
+		for name, call := range keyCalls(key, "v") {
+			if err := call(); !errors.Is(err, ErrInvalidCacheKey) {
+				t.Errorf("%s(%q): %v, want ErrInvalidCacheKey", name, key, err)
+			}
+		}
+	}
+	for _, value := range []string{"\xff", "a\xc3\x28b", "\xed\xa0\x80"} {
+		for _, name := range []string{"Set", "SetNX", "GetSet"} {
+			if err := keyCalls("k", value)[name](); !errors.Is(err, ErrNotText) {
+				t.Errorf("%s of %q: %v, want ErrNotText", name, value, err)
+			}
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("refused calls reached core: %+v", f.calls)
+	}
+}
+
 func TestCacheRef_FailuresAreAPIErrors(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
