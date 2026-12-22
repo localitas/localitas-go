@@ -184,8 +184,14 @@ func (ps *PubSubWS) Unsubscribe(channel string) {
 }
 
 // Publish sends a message to a channel. Optional PubSubPublishWSOption values
-// can set max_size or max_age_seconds retention policies.
+// can set max_size or max_age_seconds retention policies. A message is
+// text: one that is not valid UTF-8 is not sent, and the "error" event
+// gets ErrNotText.
 func (ps *PubSubWS) Publish(channel, value string, opts ...PubSubPublishWSOption) {
+	if err := checkTexts("a message", channel, value); err != nil {
+		ps.emit("error", err)
+		return
+	}
 	msg := wsOutgoing{Action: "publish", Channel: channel, Value: value}
 	for _, o := range opts {
 		o(&msg)
