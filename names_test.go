@@ -306,7 +306,7 @@ func (f *dataFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewDecoder(r.Body).Decode(&req)
 		res := SQLQueryResult{Columns: []string{"v"}, Types: []string{"TEXT"}}
 		if v, ok := f.rows[req.Args[0].(string)]; ok {
-			res.Rows = [][]any{{v}}
+			res.Rows = [][]SQLValue{{SQLText(v)}}
 		}
 		json.NewEncoder(w).Encode(res)
 	default:

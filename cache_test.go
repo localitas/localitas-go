@@ -313,6 +313,95 @@ func TestCacheRef_KeysAreEscaped(t *testing.T) {
 	}
 }
 
+// The keys "." and "..", which a URL cannot name, and a value that is not
+// UTF-8 are refused before anything is sent.
+func TestCacheRef_RefusesDotKeysAndValuesThatAreNotText(t *testing.T) {
+	f := newCacheFake(t)
+	c := f.client.Cache("test")
+	ctx := context.Background()
+	keyCalls := func(key, value string) map[string]func() error {
+		return map[string]func() error{
+			"Get":           func() error { _, err := c.Get(ctx, key); return err },
+			"GetConsistent": func() error { _, err := c.GetConsistent(ctx, key); return err },
+			"TTL":           func() error { _, err := c.TTL(ctx, key); return err },
+			"Set":           func() error { return c.Set(ctx, key, value, 0) },
+			"Del":           func() error { return c.Del(ctx, key) },
+			"IncrBy":        func() error { _, err := c.IncrBy(ctx, key, 1); return err },
+			"IncrWithTTL":   func() error { _, err := c.IncrWithTTL(ctx, key, 1, time.Minute); return err },
+			"Expire":        func() error { return c.Expire(ctx, key, time.Minute) },
+			"SetNX":         func() error { _, err := c.SetNX(ctx, key, value, 0); return err },
+			"GetSet":        func() error { _, _, err := c.GetSet(ctx, key, value, 0); return err },
+		}
+	}
+	for _, key := range []string{".", ".."} {
+		for name, call := range keyCalls(key, "v") {
+			if err := call(); !errors.Is(err, ErrInvalidCacheKey) {
+				t.Errorf("%s(%q): %v, want ErrInvalidCacheKey", name, key, err)
+			}
+		}
+	}
+	for _, value := range []string{"\xff", "a\xc3\x28b", "\xed\xa0\x80"} {
+		for _, name := range []string{"Set", "SetNX", "GetSet"} {
+			if err := keyCalls("k", value)[name](); !errors.Is(err, ErrNotText) {
+				t.Errorf("%s of %q: %v, want ErrNotText", name, value, err)
+			}
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("refused calls reached core: %+v", f.calls)
+	}
+}
+
+// Every string the cache's structures keep, a hash's fields and values, a
+// list's items, a set's and a sorted set's members, a queue's and a stack's
+// items, a message and a cache's name, is refused before sending when it is
+// not UTF-8; so is a message published over the socket.
+func TestCacheStructures_RefuseStringsThatAreNotText(t *testing.T) {
+	f := newCacheFake(t)
+	c := f.client.Cache("test")
+	ctx := context.Background()
+	const bad = "a\xffb"
+	calls := map[string]func() error{
+		"Hash.Set field":     func() error { return c.Hash("h").Set(ctx, map[string]string{bad: "v"}) },
+		"Hash.Set value":     func() error { return c.Hash("h").Set(ctx, map[string]string{"f": bad}) },
+		"Hash.FromJSON":      func() error { return c.Hash("h").FromJSON(ctx, `{"f":"`+bad+`"}`) },
+		"List.LPush":         func() error { _, err := c.List("l").LPush(ctx, "ok", bad); return err },
+		"List.RPush":         func() error { _, err := c.List("l").RPush(ctx, bad); return err },
+		"SetStore.Add":       func() error { _, err := c.SetStore("s").Add(ctx, bad); return err },
+		"SetStore.Rem":       func() error { _, err := c.SetStore("s").Rem(ctx, bad); return err },
+		"SortedSet.Add":      func() error { _, err := c.SortedSet("z").Add(ctx, SortedSetEntry{Member: bad, Score: 1}); return err },
+		"SortedSet.Rem":      func() error { _, err := c.SortedSet("z").Rem(ctx, bad); return err },
+		"SortedSet.IncrBy":   func() error { _, err := c.SortedSet("z").IncrBy(ctx, bad, 1); return err },
+		"Queue.Enqueue":      func() error { _, err := c.Queue("q", 0).Enqueue(ctx, bad); return err },
+		"Stack.Push":         func() error { _, err := c.Stack("st", 0).Push(ctx, bad); return err },
+		"PubSub.Publish":     func() error { _, err := c.PubSub("ch", PubSubOpts{}).Publish(ctx, bad); return err },
+		"Client.CreateCache": func() error { return f.client.CreateCache(ctx, bad) },
+	}
+	for name, call := range calls {
+		if err := call(); !errors.Is(err, ErrNotText) {
+			t.Errorf("%s: %v, want ErrNotText", name, err)
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("refused calls reached core: %+v", f.calls)
+	}
+
+	ws := NewPubSubWS("ws://127.0.0.1:1/apps/cache/ws/test", "")
+	defer ws.Close()
+	refused := make(chan interface{}, 1)
+	ws.On("error", func(e interface{}) {
+		if err, _ := e.(error); errors.Is(err, ErrNotText) {
+			refused <- e
+		}
+	})
+	ws.Publish("ch", bad)
+	select {
+	case <-refused:
+	case <-time.After(time.Second):
+		t.Fatal("a socket publish of bytes that are not text was not refused with ErrNotText")
+	}
+}
+
 func TestCacheRef_FailuresAreAPIErrors(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {

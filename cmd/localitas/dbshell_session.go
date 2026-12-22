@@ -553,9 +553,9 @@ func (s *session) listDatabases(ctx context.Context, o *shellOut) {
 		o.fail(err)
 		return
 	}
-	rows := make([][]any, len(dbs))
+	rows := make([][]client.SQLValue, len(dbs))
 	for i, db := range dbs {
-		rows[i] = []any{db.Name, db.ID}
+		rows[i] = []client.SQLValue{client.SQLText(db.Name), client.SQLText(db.ID)}
 	}
 	o.say("%s", strings.TrimSuffix(renderText(stmtResult{Query: &client.SQLQueryResult{Columns: []string{"Name", "ID"}, Rows: rows}}, false), "\n"))
 }
