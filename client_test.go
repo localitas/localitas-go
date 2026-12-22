@@ -150,7 +150,7 @@ func TestSQLQuery(t *testing.T) {
 	result := SQLQueryResult{
 		Columns: []string{"id", "name"},
 		Types:   []string{"INTEGER", "TEXT"},
-		Rows:    [][]interface{}{{1, "alice"}, {2, "bob"}},
+		Rows:    [][]SQLValue{{SQLInt(1), SQLText("alice")}, {SQLInt(2), SQLText("bob")}},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/apps/data/api/databases/db1/query" {

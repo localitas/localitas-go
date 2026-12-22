@@ -4,40 +4,77 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"math"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
 
-// A SQLValue is written as the scalar it holds was written when rows were
-// maps of interface{} values, HTML escaping included and left out alike; a
-// blob is the text it holds (the bytes were base64).
-func TestSQLValue_WiresAsItsScalar(t *testing.T) {
+// A SQLValue is written so its JSON names its storage class: an integer
+// has no point or exponent, a real always has one ("2.0", "-0.0"), text is a
+// string and a blob is {"base64": ...}, every byte kept. HTML escaping is
+// the encoder's, as for any string.
+func TestSQLValue_WiresAsItsStorageClass(t *testing.T) {
 	when := time.Date(2026, 11, 22, 10, 30, 0, 5, time.UTC)
 	for _, c := range []struct {
 		v      SQLValue
-		scalar any
+		escape bool
+		want   string
 	}{
-		{SQLNull(), nil},
-		{SQLInt(-42), int64(-42)},
-		{SQLInt(9007199254740993), int64(9007199254740993)},
-		{SQLReal(2.5), 2.5},
-		{SQLReal(3), 3.0},
-		{SQLReal(1e21), 1e21},
-		{SQLReal(0.000001), 0.000001},
-		{SQLText("a<b>&c   é"), "a<b>&c   é"},
-		{SQLBlob([]byte("x<y")), "x<y"},
-		{SQLBool(true), true},
-		{SQLBool(false), false},
-		{SQLTime(when), when},
+		{SQLNull(), false, `null`},
+		{SQLInt(-42), false, `-42`},
+		{SQLInt(9007199254740993), false, `9007199254740993`},
+		{SQLReal(2.5), false, `2.5`},
+		{SQLReal(3), false, `3.0`},
+		{SQLReal(math.Copysign(0, -1)), false, `-0.0`},
+		{SQLReal(1e21), false, `1e+21`},
+		{SQLReal(0.000001), false, `0.000001`},
+		{SQLReal(1.7976931348623157e308), false, `1.7976931348623157e+308`},
+		{SQLReal(math.Inf(1)), false, `{"real":"Infinity"}`},
+		{SQLReal(math.Inf(-1)), false, `{"real":"-Infinity"}`},
+		{SQLReal(math.NaN()), false, `{"real":"NaN"}`},
+		{SQLText("a<b>&c   é"), false, `"a<b>&c   é"`},
+		{SQLText("a<b>"), true, `"a\u003cb\u003e"`},
+		{SQLBlob([]byte("x<y")), false, `{"base64":"eDx5"}`},
+		{SQLBlob([]byte{0xff, 0xfe, 0x00}), false, `{"base64":"//4A"}`},
+		{SQLBlob([]byte{}), false, `{"base64":""}`},
+		{SQLBool(true), false, `true`},
+		{SQLBool(false), false, `false`},
+		{SQLTime(when), false, `"2026-11-22T10:30:00.000000005Z"`},
 	} {
-		for _, escape := range []bool{true, false} {
-			if got, want := encode(t, c.v, escape), encode(t, c.scalar, escape); got != want {
-				t.Errorf("%#v (escape HTML %v): got %s, want %s", c.scalar, escape, got, want)
-			}
+		if got := strings.TrimSuffix(encode(t, c.v, c.escape), "\n"); got != c.want {
+			t.Errorf("%#v (escape HTML %v): got %s, want %s", c.v, c.escape, got, c.want)
 		}
+	}
+}
+
+// What a SQLValue writes decodes as the value it was: a blob's bytes that are
+// no UTF-8, a real that is whole, an integer beyond 2^53.
+func TestSQLValue_RoundTripsThroughJSON(t *testing.T) {
+	for _, v := range []SQLValue{
+		SQLNull(), SQLInt(math.MaxInt64), SQLInt(math.MinInt64), SQLReal(2), SQLReal(math.Copysign(0, -1)),
+		SQLReal(5e-324), SQLReal(math.Inf(1)), SQLReal(math.Inf(-1)), SQLText("Infinity"), SQLText("YTxiPg=="), SQLBlob([]byte("a<b>")), SQLBlob([]byte{0xff, 0xfe, 0xfd}), SQLBlob([]byte{}),
+	} {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got SQLValue
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatalf("%s: %v", b, err)
+		}
+		if got != v || math.Signbit(got.f) != math.Signbit(v.f) {
+			t.Errorf("%s decoded as %#v, want %#v", b, got, v)
+		}
+	}
+	if b, ok := SQLBlob([]byte{0, 0xff}).Bytes(); !ok || !bytes.Equal(b, []byte{0, 0xff}) {
+		t.Errorf("blob bytes = %v %v", b, ok)
+	}
+	if _, ok := SQLText("x").Bytes(); ok {
+		t.Error("text read as bytes")
 	}
 }
 
@@ -54,7 +91,8 @@ func encode(t *testing.T, v any, escapeHTML bool) string {
 
 // A JSON value decodes as the SQL scalar it binds as: an integer exactly
 // when it is one in range, a real otherwise, text when no float64 holds it.
-// An object or array is no SQL value.
+// A blob is {"base64": ...}; any other object, or an array, is no SQL
+// value.
 func TestSQLValue_DecodesJSONScalars(t *testing.T) {
 	for in, want := range map[string]SQLValue{
 		`null`:                 SQLNull(),
@@ -68,6 +106,10 @@ func TestSQLValue_DecodesJSONScalars(t *testing.T) {
 		`1e2`:                  SQLReal(100),
 		`18446744073709551616`: SQLReal(18446744073709551616),
 		`1e400`:                SQLText("1e400"),
+		`{"base64":"AP8="}`:    SQLBlob([]byte{0, 0xff}),
+		`{"base64":""}`:        SQLBlob([]byte{}),
+		`{"real":"Infinity"}`:  SQLReal(math.Inf(1)),
+		`{"real":"-Infinity"}`: SQLReal(math.Inf(-1)),
 	} {
 		var got SQLValue
 		if err := json.Unmarshal([]byte(in), &got); err != nil {
@@ -78,7 +120,15 @@ func TestSQLValue_DecodesJSONScalars(t *testing.T) {
 			t.Errorf("%s decoded as %#v, want %#v", in, got, want)
 		}
 	}
-	for _, in := range []string{`{"a":1}`, `[1]`} {
+	var negZero SQLValue
+	if err := json.Unmarshal([]byte(`-0`), &negZero); err != nil || negZero.Kind() != SQLKindReal || !math.Signbit(negZero.f) {
+		t.Errorf("-0 decoded as %#v (%v), want the real -0", negZero, err)
+	}
+	var nan SQLValue
+	if err := json.Unmarshal([]byte(`{"real":"NaN"}`), &nan); err != nil || nan.Kind() != SQLKindReal || !math.IsNaN(nan.f) {
+		t.Errorf(`{"real":"NaN"} decoded as %#v (%v)`, nan, err)
+	}
+	for _, in := range []string{`{"a":1}`, `[1]`, `{"base64":"!"}`, `{"base64":1}`, `{"base64":"AA==","x":1}`, `{}`, `{"real":"inf"}`, `{"real":"Infinity","base64":""}`} {
 		var got SQLValue
 		if err := json.Unmarshal([]byte(in), &got); err == nil {
 			t.Errorf("%s decoded as %#v, want an error", in, got)

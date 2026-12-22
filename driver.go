@@ -14,7 +14,6 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -272,7 +271,7 @@ func (r *localitasResult) RowsAffected() (int64, error) { return r.affected, nil
 type localitasRows struct {
 	columns []string
 	types   []string
-	data    [][]interface{}
+	data    [][]SQLValue
 	pos     int
 }
 
@@ -288,11 +287,7 @@ func (r *localitasRows) Next(dest []driver.Value) error {
 	r.pos++
 	for i := range dest {
 		if i < len(row) {
-			colType := ""
-			if i < len(r.types) {
-				colType = r.types[i]
-			}
-			dest[i] = jsonToDriverValue(row[i], colType)
+			dest[i] = driverValue(row[i])
 		}
 	}
 	return nil
@@ -305,42 +300,17 @@ func (r *localitasRows) ColumnTypeDatabaseTypeName(index int) string {
 	return ""
 }
 
-// jsonToDriverValue converts a JSON-decoded value to a driver.Value using the
-// server-reported column type as the authoritative source. json.Number (from
-// UseNumber) preserves the original numeric string, avoiding float64 precision
-// loss. The column type disambiguates INTEGER vs REAL unambiguously.
-func jsonToDriverValue(v interface{}, colType string) driver.Value {
-	if v == nil {
-		return nil
-	}
-
-	switch val := v.(type) {
-	case json.Number:
-		switch colType {
-		case "INTEGER", "INT", "BIGINT", "SMALLINT", "TINYINT", "BOOLEAN":
-			if i, err := val.Int64(); err == nil {
-				return i
-			}
-		case "REAL", "FLOAT", "DOUBLE":
-			if f, err := val.Float64(); err == nil {
-				return f
-			}
-		}
-		if i, err := val.Int64(); err == nil {
-			return i
-		}
-		if f, err := val.Float64(); err == nil {
-			return f
-		}
-		return val.String()
-	case bool:
-		if val {
+// driverValue is the value as SQLite's own driver gives it: an int64, a
+// float64, a string, a []byte, nil; a boolean is the integer SQLite holds.
+func driverValue(v SQLValue) driver.Value {
+	if b, ok := v.Bool(); ok {
+		if b {
 			return int64(1)
 		}
 		return int64(0)
-	default:
-		return val
 	}
+	dv, _ := v.Value()
+	return dv
 }
 
 func valuesToNamed(args []driver.Value) []driver.NamedValue {

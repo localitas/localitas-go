@@ -390,7 +390,7 @@ func (c *Client) SQLExec(ctx context.Context, dbID, sql string, args ...interfac
 func (c *Client) SQLQuery(ctx context.Context, dbID, sql string, args ...interface{}) (*SQLQueryResult, error) {
 	var out SQLQueryResult
 	path := fmt.Sprintf("/apps/data/api/databases/%s/query", url.PathEscape(dbID))
-	if err := c.do(ctx, "POST", path, sqlQueryRequest{SQL: sql, Args: args}, &out); err != nil {
+	if err := c.do(ctx, "POST", path, sqlQueryRequest{SQL: sql, Args: sqlArgs(args)}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -416,6 +416,15 @@ func (c *Client) SQLTransactionUnlessExists(ctx context.Context, dbID string, un
 
 func (c *Client) sqlExec(ctx context.Context, dbID string, body sqlExecRequest) (*SQLExecResult, error) {
 	var out SQLExecResult
+	body.Args = sqlArgs(body.Args)
+	stmts := make([]SQLStatement, len(body.Statements))
+	for i, st := range body.Statements {
+		stmts[i] = SQLStatement{SQL: st.SQL, Args: sqlArgs(st.Args)}
+	}
+	body.Statements = stmts
+	if body.UnlessExists != nil {
+		body.UnlessExists = &SQLStatement{SQL: body.UnlessExists.SQL, Args: sqlArgs(body.UnlessExists.Args)}
+	}
 	path := fmt.Sprintf("/apps/data/api/databases/%s/exec", url.PathEscape(dbID))
 	if err := c.do(ctx, "POST", path, body, &out); err != nil {
 		return nil, err
