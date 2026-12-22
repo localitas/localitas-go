@@ -124,11 +124,20 @@ func checkKey(key string) error {
 	return nil
 }
 
-// checkValue refuses a key's value that is not text: the cache keeps text,
-// and JSON would carry bytes that are not UTF-8 as U+FFFD.
+// checkValue refuses a key's value that is not text (checkTexts).
 func checkValue(key, value string) error {
-	if !utf8.ValidString(value) {
-		return fmt.Errorf("%w: the value of cache key %q", ErrNotText, key)
+	return checkTexts(fmt.Sprintf("the value of cache key %q", key), value)
+}
+
+// checkTexts refuses (ErrNotText) the first of strs that is not valid
+// UTF-8, naming it what: every string the cache keeps (a value, a hash
+// field, a member, an item, a message) is text, and JSON would carry other
+// bytes as U+FFFD. Core answers 400 for one that arrives.
+func checkTexts(what string, strs ...string) error {
+	for _, s := range strs {
+		if !utf8.ValidString(s) {
+			return fmt.Errorf("%w: %s %q", ErrNotText, what, s)
+		}
 	}
 	return nil
 }
@@ -410,8 +419,14 @@ func rangeQuery(start, stop int) string {
 }
 
 // Add adds or updates members with scores. Returns the number of new members
-// added; updating an existing member's score adds none.
+// added; updating an existing member's score adds none. Members are text
+// (ErrNotText).
 func (z *SortedSetRef) Add(ctx context.Context, entries ...SortedSetEntry) (int64, error) {
+	for _, e := range entries {
+		if err := checkTexts("a sorted set's member", e.Member); err != nil {
+			return 0, err
+		}
+	}
 	var out cacheAddedResult
 	body := struct {
 		Entries []SortedSetEntry `json:"entries"`
@@ -468,6 +483,9 @@ func (z *SortedSetRef) RangeByScore(ctx context.Context, min, max float64) ([]So
 
 // Rem removes members. Returns the number removed.
 func (z *SortedSetRef) Rem(ctx context.Context, members ...string) (int64, error) {
+	if err := checkTexts("a sorted set's member", members...); err != nil {
+		return 0, err
+	}
 	var out cacheRemovedResult
 	if err := z.cache.client.cacheDo(ctx, "POST", z.cache.path("zsets", z.name, "rem"), cacheMembersRequest{Members: members}, &out); err != nil {
 		return 0, err
@@ -477,6 +495,9 @@ func (z *SortedSetRef) Rem(ctx context.Context, members ...string) (int64, error
 
 // IncrBy increments a member's score by delta. Creates with delta as score if new.
 func (z *SortedSetRef) IncrBy(ctx context.Context, member string, delta float64) (float64, error) {
+	if err := checkTexts("a sorted set's member", member); err != nil {
+		return 0, err
+	}
 	var out SortedSetScore
 	body := struct {
 		Member string  `json:"member"`
@@ -579,8 +600,12 @@ func (p *PubSubRef) LastSeq(ctx context.Context) (int64, error) {
 }
 
 // Publish appends a message to the channel. Returns the sequence number.
-// Bounded channels auto-trim by count (MaxSize) and/or age (MaxAge).
+// Bounded channels auto-trim by count (MaxSize) and/or age (MaxAge). A
+// message is text (ErrNotText).
 func (p *PubSubRef) Publish(ctx context.Context, value string) (int64, error) {
+	if err := checkTexts("a message", value); err != nil {
+		return 0, err
+	}
 	var out struct {
 		Seq int64 `json:"seq"`
 	}
@@ -678,6 +703,9 @@ func (r *CacheRef) List(name string) *ListRef {
 }
 
 func (l *ListRef) push(ctx context.Context, op string, values []string) (int64, error) {
+	if err := checkTexts("a list's item", values...); err != nil {
+		return 0, err
+	}
 	var out cacheLengthResult
 	if err := l.cache.client.cacheDo(ctx, "POST", l.cache.path("lists", l.name, op), cacheValuesRequest{Values: values}, &out); err != nil {
 		return 0, err
@@ -753,6 +781,9 @@ func (r *CacheRef) SetStore(name string) *SetRef {
 
 // Add adds members to the set. Returns the number of new members added.
 func (s *SetRef) Add(ctx context.Context, members ...string) (int64, error) {
+	if err := checkTexts("a set's member", members...); err != nil {
+		return 0, err
+	}
 	var out cacheAddedResult
 	if err := s.cache.client.cacheDo(ctx, "POST", s.cache.path("sets", s.name, "add"), cacheMembersRequest{Members: members}, &out); err != nil {
 		return 0, err
@@ -762,6 +793,9 @@ func (s *SetRef) Add(ctx context.Context, members ...string) (int64, error) {
 
 // Rem removes members from the set. Returns the number removed.
 func (s *SetRef) Rem(ctx context.Context, members ...string) (int64, error) {
+	if err := checkTexts("a set's member", members...); err != nil {
+		return 0, err
+	}
 	var out cacheRemovedResult
 	if err := s.cache.client.cacheDo(ctx, "POST", s.cache.path("sets", s.name, "rem"), cacheMembersRequest{Members: members}, &out); err != nil {
 		return 0, err
@@ -800,6 +834,9 @@ func (r *CacheRef) Queue(name string, maxSize int) *QueueRef {
 // Enqueue adds a value to the back of the queue. Returns the new length; a
 // bounded queue drops its oldest element on overflow.
 func (q *QueueRef) Enqueue(ctx context.Context, value string) (int64, error) {
+	if err := checkTexts("a queue's item", value); err != nil {
+		return 0, err
+	}
 	var out cacheLengthResult
 	if err := q.cache.client.cacheDo(ctx, "POST", q.cache.path("queues", q.name, "enqueue"), cacheBoundedValueRequest{Value: value, MaxSize: q.maxSize}, &out); err != nil {
 		return 0, err
@@ -844,6 +881,9 @@ func (r *CacheRef) Stack(name string, maxSize int) *StackRef {
 // Push adds a value to the top of the stack. Returns the new length; a
 // bounded stack drops its bottom element on overflow.
 func (s *StackRef) Push(ctx context.Context, value string) (int64, error) {
+	if err := checkTexts("a stack's item", value); err != nil {
+		return 0, err
+	}
 	var out cacheLengthResult
 	if err := s.cache.client.cacheDo(ctx, "POST", s.cache.path("stacks", s.name, "push"), cacheBoundedValueRequest{Value: value, MaxSize: s.maxSize}, &out); err != nil {
 		return 0, err
@@ -893,8 +933,17 @@ func (h *HashRef) path(segments ...string) string {
 	return h.cache.path(append([]string{"hashes", h.name}, segments...)...)
 }
 
-// Set sets one or more field-value pairs. Upserts existing fields.
+// Set sets one or more field-value pairs. Upserts existing fields. Fields
+// and values are text (ErrNotText).
 func (h *HashRef) Set(ctx context.Context, fields map[string]string) error {
+	for f, v := range fields {
+		if err := checkTexts("a hash's field", f); err != nil {
+			return err
+		}
+		if err := checkTexts(fmt.Sprintf("the value of hash field %q", f), v); err != nil {
+			return err
+		}
+	}
 	body := struct {
 		Fields map[string]string `json:"fields"`
 	}{Fields: fields}
@@ -947,8 +996,12 @@ func (h *HashRef) ToJSON(ctx context.Context) (string, error) {
 }
 
 // FromJSON sets hash fields from a JSON object string. Returns an APIError
-// with status 400 if jsonStr is not a JSON object of strings.
+// with status 400 if jsonStr is not a JSON object of strings, or escapes a
+// lone surrogate; ErrNotText, before sending, if it is not UTF-8.
 func (h *HashRef) FromJSON(ctx context.Context, jsonStr string) error {
+	if err := checkTexts("a hash's JSON", jsonStr); err != nil {
+		return err
+	}
 	body := struct {
 		JSON string `json:"json"`
 	}{JSON: jsonStr}
@@ -979,6 +1032,9 @@ type CacheInfo struct {
 // CreateCache creates a new named cache on the server. Returns an APIError
 // with status 409 if the cache already exists.
 func (c *Client) CreateCache(ctx context.Context, name string) error {
+	if err := checkTexts("a cache's name", name); err != nil {
+		return err
+	}
 	body := struct {
 		Name string `json:"name"`
 	}{Name: name}
