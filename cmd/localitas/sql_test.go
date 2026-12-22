@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -13,15 +14,30 @@ import (
 	client "github.com/localitas/localitas-go"
 )
 
-// filesResult is a read as core answers it: numbers as json.Number, a NULL
-// as nil.
+// filesResult is a read as core answers it: each value its storage class.
 func filesResult() stmtResult {
 	return stmtResult{Query: &client.SQLQueryResult{
 		Columns: []string{"id", "name", "size"},
-		Rows: [][]any{
-			{json.Number("1"), "a.txt", nil},
-			{json.Number("2"), `b, "c"`, json.Number("2.5")},
+		Rows: [][]client.SQLValue{
+			{client.SQLInt(1), client.SQLText("a.txt"), client.SQLNull()},
+			{client.SQLInt(2), client.SQLText(`b, "c"`), client.SQLReal(2.5)},
 		},
+	}}
+}
+
+// typedResult holds a whole real and a blob of bytes that are no UTF-8.
+func typedResult() stmtResult {
+	return stmtResult{Query: &client.SQLQueryResult{
+		Columns: []string{"r", "b"},
+		Rows:    [][]client.SQLValue{{client.SQLReal(2), client.SQLBlob([]byte{0xff, 0, 'a'})}},
+	}}
+}
+
+// infinityResult holds the reals JSON has no number for.
+func infinityResult() stmtResult {
+	return stmtResult{Query: &client.SQLQueryResult{
+		Columns: []string{"r"},
+		Rows:    [][]client.SQLValue{{client.SQLReal(math.Inf(1))}, {client.SQLReal(math.Inf(-1))}},
 	}}
 }
 
@@ -58,7 +74,12 @@ func TestRenderGolden(t *testing.T) {
 			"  2 | b, \"c\" |  2.5\n" +
 			"(2 rows)\n"},
 		{"table write", write, renderOptions{format: formatTable}, "OK (2 rows affected)\n"},
-		{"table one row", stmtResult{Query: &client.SQLQueryResult{Columns: []string{"n"}, Rows: [][]any{{json.Number("1")}}}}, renderOptions{format: formatTable}, " n\n---\n 1\n(1 row)\n"},
+		{"table one row", stmtResult{Query: &client.SQLQueryResult{Columns: []string{"n"}, Rows: [][]client.SQLValue{{client.SQLInt(1)}}}}, renderOptions{format: formatTable}, " n\n---\n 1\n(1 row)\n"},
+		{"json typed", typedResult(), renderOptions{format: formatJSON}, `{"columns":["r","b"],"rows":[[2.0,{"base64":"/wBh"}]],"row_count":1}` + "\n"},
+		{"csv typed", typedResult(), renderOptions{format: formatCSV}, "r,b\n2.0,\\xff0061\n"},
+		{"json infinities", infinityResult(), renderOptions{format: formatJSON}, `{"columns":["r"],"rows":[[{"real":"Infinity"}],[{"real":"-Infinity"}]],"row_count":2}` + "\n"},
+		{"csv infinities", infinityResult(), renderOptions{format: formatCSV}, "r\nInfinity\n-Infinity\n"},
+		{"table typed", typedResult(), renderOptions{format: formatTable}, "  r  |    b\n-----+----------\n 2.0 | \\xff0061\n(1 row)\n"},
 		{"expanded", filesResult(), renderOptions{format: formatTable, expanded: true}, "-[ RECORD 1 ]\nid   | 1\nname | a.txt\nsize | NULL\n-[ RECORD 2 ]\nid   | 2\nname | b, \"c\"\nsize | 2.5\n(2 rows)\n"},
 	}
 	for _, tc := range cases {

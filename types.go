@@ -143,10 +143,12 @@ type sqlQueryRequest struct {
 	Args []any  `json:"args,omitempty"`
 }
 
-// SQLQueryResult is the result of a read SQL statement.
-// Rows is a 2D slice: outer = rows, inner = column values in Columns order.
+// SQLQueryResult is the result of a read SQL statement: each row's values in
+// Columns order, each the storage class SQLite holds it as. Types is each
+// column's declared type, upper case ("" for an expression); a value's own
+// kind is what it holds, as a column without affinity holds any.
 type SQLQueryResult struct {
-	Columns []string        `json:"columns"`
-	Types   []string        `json:"types"`
-	Rows    [][]interface{} `json:"rows"`
+	Columns []string     `json:"columns"`
+	Types   []string     `json:"types"`
+	Rows    [][]SQLValue `json:"rows"`
 }

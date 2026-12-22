@@ -2,13 +2,17 @@ package main
 
 import (
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"strings"
+	"time"
 
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/table"
+	client "github.com/localitas/localitas-go"
 )
 
 // The output formats of `localitas sql` and dbshell's \pset format.
@@ -19,11 +23,12 @@ const (
 	formatTSV   = "tsv"
 )
 
-// queryDoc is a read's JSON document: one per statement, one per line.
+// queryDoc is a read's JSON document: one per statement, one per line. Each
+// value is written as the data API writes it.
 type queryDoc struct {
-	Columns  []string `json:"columns"`
-	Rows     [][]any  `json:"rows"`
-	RowCount int      `json:"row_count"`
+	Columns  []string            `json:"columns"`
+	Rows     [][]client.SQLValue `json:"rows"`
+	RowCount int                 `json:"row_count"`
 }
 
 // execDoc is a write's JSON document (or a whole --atomic transaction's).
@@ -72,7 +77,7 @@ func renderJSON(w io.Writer, r stmtResult) error {
 		doc.Columns = []string{}
 	}
 	if doc.Rows == nil {
-		doc.Rows = [][]any{}
+		doc.Rows = [][]client.SQLValue{}
 	}
 	return enc.Encode(doc)
 }
@@ -90,9 +95,7 @@ func renderDelimited(w io.Writer, r stmtResult, sep rune) error {
 		for _, row := range r.Query.Rows {
 			cells := make([]string, len(row))
 			for i, v := range row {
-				if v != nil {
-					cells[i] = cellText(v)
-				}
+				cells[i] = cellText(v)
 			}
 			cw.Write(cells)
 		}
@@ -133,7 +136,7 @@ var psqlBorder = lipgloss.Border{Left: "|", Right: "|", Top: "-", Bottom: "-", M
 
 // textTable is rows under their column names, numbers right-aligned and
 // NULL shown as NULL.
-func textTable(columns []string, rows [][]any) string {
+func textTable(columns []string, rows [][]client.SQLValue) string {
 	numeric := make([]bool, len(columns))
 	for i := range numeric {
 		numeric[i] = true
@@ -142,12 +145,12 @@ func textTable(columns []string, rows [][]any) string {
 	for r, row := range rows {
 		cells[r] = make([]string, len(columns))
 		for i := range columns {
-			var v any
+			var v client.SQLValue
 			if i < len(row) {
 				v = row[i]
 			}
 			cells[r][i] = shownValue(v)
-			if _, ok := v.(json.Number); !ok && v != nil {
+			if k := v.Kind(); k != client.SQLKindInt && k != client.SQLKindReal && k != client.SQLKindNull {
 				numeric[i] = false
 			}
 		}
@@ -174,12 +177,12 @@ func textTable(columns []string, rows [][]any) string {
 
 // expandedTable shows each row as a block of column | value lines under a
 // -[ RECORD n ]- header, as psql's \x does.
-func expandedTable(columns []string, rows [][]any) string {
+func expandedTable(columns []string, rows [][]client.SQLValue) string {
 	var b strings.Builder
 	for r, row := range rows {
 		pairs := make([][]string, len(columns))
 		for i, col := range columns {
-			var v any
+			var v client.SQLValue
 			if i < len(row) {
 				v = row[i]
 			}
@@ -219,31 +222,45 @@ func trimLineEnds(s string) string {
 }
 
 // shownValue is a value as a table shows it: NULL for a null.
-func shownValue(v any) string {
-	if v == nil {
+func shownValue(v client.SQLValue) string {
+	if v.IsNull() {
 		return "NULL"
 	}
 	return cellText(v)
 }
 
-// cellText is a JSON-decoded value as text: a number as core sent it.
-func cellText(v any) string {
-	switch x := v.(type) {
-	case nil:
+// cellText is a value as text: a number as core sent it (a real always
+// with its point), a blob as psql shows bytea, \x and its bytes in hex, a
+// boolean as the 1 or 0 SQLite holds.
+func cellText(v client.SQLValue) string {
+	switch v.Kind() {
+	case client.SQLKindNull:
 		return ""
-	case string:
-		return x
-	case json.Number:
-		return x.String()
-	case bool:
-		if x {
+	case client.SQLKindReal:
+		switch f, _ := v.Float64(); {
+		case math.IsInf(f, 1):
+			return "Infinity"
+		case math.IsInf(f, -1):
+			return "-Infinity"
+		case math.IsNaN(f):
+			return "NaN"
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			return v.String()
+		}
+		return string(b)
+	case client.SQLKindBlob:
+		b, _ := v.Bytes()
+		return `\x` + hex.EncodeToString(b)
+	case client.SQLKindBool:
+		if b, _ := v.Bool(); b {
 			return "1"
 		}
 		return "0"
+	case client.SQLKindTime:
+		t, _ := v.Time()
+		return t.Format(time.RFC3339Nano)
 	}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return fmt.Sprint(v)
-	}
-	return string(b)
+	return v.String()
 }

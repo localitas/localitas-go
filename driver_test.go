@@ -19,9 +19,9 @@ func TestDriver_QueryAndExec(t *testing.T) {
 		json.NewEncoder(w).Encode(SQLQueryResult{
 			Columns: []string{"id", "name"},
 			Types:   []string{"INTEGER", "TEXT"},
-			Rows: [][]interface{}{
-				{float64(1), "Alice"},
-				{float64(2), "Bob"},
+			Rows: [][]SQLValue{
+				{SQLInt(1), SQLText("Alice")},
+				{SQLInt(2), SQLText("Bob")},
 			},
 		})
 	})
@@ -80,16 +80,19 @@ func TestDriver_QueryAndExec(t *testing.T) {
 	}
 }
 
-func TestDriver_TypeAwareConversion(t *testing.T) {
+// Each value scans as the storage class it holds, whatever its column
+// declares: a whole real a float64, a blob its bytes, an integer beyond 2^53
+// exactly.
+func TestDriver_ValuesScanAsTheirStorageClass(t *testing.T) {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("POST /apps/data/api/databases/testdb/query", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(SQLQueryResult{
-			Columns: []string{"id", "score", "name"},
-			Types:   []string{"INTEGER", "REAL", "TEXT"},
-			Rows: [][]interface{}{
-				{float64(42), float64(9.0), "alice"},
+			Columns: []string{"id", "score", "name", "raw"},
+			Types:   []string{"", "", "TEXT", ""},
+			Rows: [][]SQLValue{
+				{SQLInt(9007199254740993), SQLReal(9), SQLText("alice"), SQLBlob([]byte{0xff, 0})},
 			},
 		})
 	})
@@ -100,7 +103,7 @@ func TestDriver_TypeAwareConversion(t *testing.T) {
 	db, _ := sql.Open("localitas", srv.URL+"?database_id=testdb")
 	defer db.Close()
 
-	rows, err := db.Query("SELECT id, score, name FROM items")
+	rows, err := db.Query("SELECT id, score, name, raw FROM items")
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
@@ -108,21 +111,21 @@ func TestDriver_TypeAwareConversion(t *testing.T) {
 
 	rows.Next()
 
-	var id int64
-	var score float64
-	var name string
-	if err := rows.Scan(&id, &score, &name); err != nil {
+	var id, score, name, raw any
+	if err := rows.Scan(&id, &score, &name, &raw); err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
-	if id != 42 {
-		t.Errorf("expected id=42 (int64), got %d", id)
+	if id != int64(9007199254740993) {
+		t.Errorf("id = %#v", id)
 	}
-	// score=9.0 is a whole number but column type is REAL → must stay float64
 	if score != 9.0 {
-		t.Errorf("expected score=9.0 (float64), got %f", score)
+		t.Errorf("score = %#v, want float64 9", score)
 	}
 	if name != "alice" {
-		t.Errorf("expected name=alice, got %q", name)
+		t.Errorf("name = %#v", name)
+	}
+	if b, ok := raw.([]byte); !ok || string(b) != "\xff\x00" {
+		t.Errorf("raw = %#v, want its bytes", raw)
 	}
 }
 
@@ -134,7 +137,7 @@ func TestDriver_ColumnTypeDatabaseTypeName(t *testing.T) {
 		json.NewEncoder(w).Encode(SQLQueryResult{
 			Columns: []string{"id", "data", "score"},
 			Types:   []string{"INTEGER", "TEXT", "REAL"},
-			Rows:    [][]interface{}{},
+			Rows:    [][]SQLValue{},
 		})
 	})
 
