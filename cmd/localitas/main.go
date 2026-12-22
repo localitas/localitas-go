@@ -130,7 +130,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Commands:")
 	fmt.Fprintln(os.Stderr, "  migrate new <name>   Create a new migration file")
-	fmt.Fprintln(os.Stderr, "  migrate check        Syntax-check all migration SQL files")
+	fmt.Fprintln(os.Stderr, "  migrate check        Run all migration SQL files on an empty database with core's SQL functions")
 	fmt.Fprintln(os.Stderr, "  migrate status       Show applied vs pending migrations")
 	fmt.Fprintln(os.Stderr, "  migrate run          Run all pending migrations")
 	fmt.Fprintln(os.Stderr, "  sql [flags] <database> [SQL...]")
@@ -156,7 +156,7 @@ func printMigrateUsage() {
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Subcommands:")
 	fmt.Fprintln(os.Stderr, "  new <name>   Create migrations/YYYYMMDD-HHMMSS-000-name.sql")
-	fmt.Fprintln(os.Stderr, "  check        Syntax-check all SQL files in migrations/")
+	fmt.Fprintln(os.Stderr, "  check        Run the SQL files in migrations/ on an empty database with core's SQL functions")
 	fmt.Fprintln(os.Stderr, "  status       Show applied vs pending (requires running server)")
 	fmt.Fprintln(os.Stderr, "  run          Run all pending migrations (requires running server)")
 }
@@ -254,7 +254,7 @@ func migrateCheck() {
 	if hasErrors {
 		os.Exit(1)
 	}
-	fmt.Printf("\nAll %d migrations pass syntax check.\n", len(files))
+	fmt.Printf("\nAll %d migrations run clean.\n", len(files))
 }
 
 // appMigrations is the ID of the app's database, as the app's Install
