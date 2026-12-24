@@ -967,6 +967,51 @@ func (c *Client) IngestMetrics(ctx context.Context, metrics []MetricPoint) (int,
 	return out.Accepted, nil
 }
 
+// MetricSeries is one tag set's points of a metric, as QueryMetrics reads
+// them.
+type MetricSeries struct {
+	Metric string            `json:"metric"`
+	Tags   map[string]string `json:"tags,omitempty"`
+	Points []MetricValue     `json:"points"`
+}
+
+// MetricValue is one point of a MetricSeries.
+type MetricValue struct {
+	Timestamp time.Time `json:"timestamp"`
+	Value     float64   `json:"value"`
+}
+
+// MetricsQuery bounds QueryMetrics: From and To (zero: core's default, the
+// last hour), and Tags, which keeps the series carrying every one of them
+// (a tag value holds no comma).
+type MetricsQuery struct {
+	From, To time.Time
+	Tags     map[string]string
+}
+
+// QueryMetrics reads metric's points within q, one series per tag set.
+func (c *Client) QueryMetrics(ctx context.Context, metric string, q MetricsQuery) ([]MetricSeries, error) {
+	v := url.Values{"metric": {metric}}
+	if !q.From.IsZero() {
+		v.Set("from", q.From.UTC().Format(time.RFC3339Nano))
+	}
+	if !q.To.IsZero() {
+		v.Set("to", q.To.UTC().Format(time.RFC3339Nano))
+	}
+	if len(q.Tags) > 0 {
+		pairs := make([]string, 0, len(q.Tags))
+		for k, val := range q.Tags {
+			pairs = append(pairs, k+":"+val)
+		}
+		v.Set("tags", strings.Join(pairs, ","))
+	}
+	var out []MetricSeries
+	if err := c.do(ctx, "GET", "/apps/tsdb/api/query?"+v.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // IngestDogStatsD sends metrics in DogStatsD text format.
 // Each line follows the format: metric.name:value|type|#tag1:val1,tag2:val2
 // Returns the number of accepted metric lines.
