@@ -139,8 +139,17 @@ type sqlExecRequest struct {
 
 // sqlQueryRequest is the body of the data API's query endpoint.
 type sqlQueryRequest struct {
-	SQL  string `json:"sql"`
-	Args []any  `json:"args,omitempty"`
+	SQL          string `json:"sql"`
+	Args         []any  `json:"args,omitempty"`
+	MaxStaleness string `json:"max_staleness,omitempty"`
+}
+
+// SQLQueryOpts are the options of SQLQueryWith. MaxStaleness, above zero,
+// lets the node reached answer from its own copy when that copy was
+// confirmed current within it, with no leader to ask; past it the read is
+// a 503 to try again. Zero is a linearizable read, as SQLQuery's.
+type SQLQueryOpts struct {
+	MaxStaleness time.Duration
 }
 
 // SQLQueryResult is the result of a read SQL statement: each row's values in

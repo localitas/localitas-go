@@ -1,0 +1,90 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+)
+
+func integDatabase(t *testing.T, c *Client, prefix string) string {
+	t.Helper()
+	db, err := c.CreateDatabase(context.Background(), fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.DeleteDatabase(context.Background(), db.ID) })
+	return db.ID
+}
+
+// A read with a staleness bound written through one node is answered
+// through the other with the same rows.
+func TestSQLQueryWith_AReadWithinItsStalenessAnswers(t *testing.T) {
+	ctx := context.Background()
+	writer := New(integNodeURL(t, 1)).WithToken(integToken)
+	reader := New(integNodeURL(t, 2)).WithToken(integToken)
+	dbID := integDatabase(t, writer, "sdk_go_stale")
+	if _, err := writer.SQLExec(ctx, dbID, "CREATE TABLE IF NOT EXISTS kv (k TEXT, v INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.SQLExec(ctx, dbID, "INSERT INTO kv (k, v) VALUES (?, ?)", "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	res, err := reader.SQLQueryWith(ctx, dbID, SQLQueryOpts{MaxStaleness: time.Hour}, "SELECT k, v FROM kv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Rows) != 1 || res.Rows[0][0].String() != "a" {
+		t.Fatalf("SQLQueryWith answered %+v, want the row a", res.Rows)
+	}
+}
+
+// A migration rolled back through the other node runs its down SQL once:
+// its table is gone, a second rollback runs nothing and answers the same
+// record, applying the version again keeps its ID, and a migration with no
+// down SQL is refused 409.
+func TestRollbackDatabaseMigration_RunsTheDownSQLOnce(t *testing.T) {
+	ctx := context.Background()
+	node1 := New(integNodeURL(t, 1)).WithToken(integToken)
+	node2 := New(integNodeURL(t, 2)).WithToken(integToken)
+	dbID := integDatabase(t, node1, "sdk_go_rollback")
+	m, err := node1.ApplyDatabaseMigration(ctx, dbID, "20261224-000000-000", "notes", "CREATE TABLE IF NOT EXISTS notes (body TEXT)", "DROP TABLE notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	back, err := node2.RollbackDatabaseMigration(ctx, dbID, m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.ID != m.ID || back.RolledBackAt == nil {
+		t.Fatalf("rollback answered %+v, want %s marked rolled back", back, m.ID)
+	}
+	res, err := node1.SQLQuery(ctx, dbID, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'notes'")
+	if err != nil || res.Rows[0][0].String() != "0" {
+		t.Fatalf("after the rollback the table count is %+v (%v), want 0", res, err)
+	}
+	again, err := node1.RollbackDatabaseMigration(ctx, dbID, m.ID)
+	if err != nil || again.ID != m.ID || again.RolledBackAt == nil || *again.RolledBackAt != *back.RolledBackAt {
+		t.Fatalf("a second rollback answered %+v, %v; want the same record", again, err)
+	}
+
+	reapplied, err := node2.ApplyDatabaseMigration(ctx, dbID, "20261224-000000-000", "notes", "CREATE TABLE IF NOT EXISTS notes (body TEXT)", "DROP TABLE notes")
+	if err != nil || reapplied.ID != m.ID || reapplied.RolledBackAt != nil {
+		t.Fatalf("applied again: %+v, %v; want the same ID, not rolled back", reapplied, err)
+	}
+	if _, err := node1.SQLExec(ctx, dbID, "INSERT INTO notes (body) VALUES ('back')"); err != nil {
+		t.Fatalf("the table is not back: %v", err)
+	}
+
+	noDown, err := node1.ApplyDatabaseMigration(ctx, dbID, "20261224-000001-000", "more", "CREATE TABLE IF NOT EXISTS more (x)", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var apiErr *APIError
+	if _, err := node2.RollbackDatabaseMigration(ctx, dbID, noDown.ID); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict {
+		t.Fatalf("rollback without down SQL: %v, want 409", err)
+	}
+}
