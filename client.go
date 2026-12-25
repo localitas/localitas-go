@@ -319,6 +319,20 @@ func (c *Client) ApplyDatabaseMigration(ctx context.Context, dbID, version, desc
 	return &out, nil
 }
 
+// RollbackDatabaseMigration runs migration migrationID's down SQL (its ID as
+// ApplyDatabaseMigration answered it) in one replicated transaction and
+// records it rolled back. A migration already rolled back answers its
+// record and runs nothing; one with no down SQL is a 409. Applying its
+// version again runs its up SQL again, under the same ID.
+func (c *Client) RollbackDatabaseMigration(ctx context.Context, dbID, migrationID string) (*DatabaseMigration, error) {
+	var out DatabaseMigration
+	path := fmt.Sprintf("/apps/data/api/databases/%s/migrations/%s/rollback", url.PathEscape(dbID), url.PathEscape(migrationID))
+	if err := c.do(ctx, "POST", path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ----- Tables & Rows ---------------------------------------------------------
 
 // ListTables returns all tables in a database.
@@ -392,6 +406,21 @@ func (c *Client) SQLQuery(ctx context.Context, dbID, sql string, args ...interfa
 	var out SQLQueryResult
 	path := fmt.Sprintf("/apps/data/api/databases/%s/query", url.PathEscape(dbID))
 	if err := c.do(ctx, "POST", path, sqlQueryRequest{SQL: sql, Args: sqlArgs(args)}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SQLQueryWith is SQLQuery with opts: a read that may be stale by at most
+// opts.MaxStaleness, served where no leader can be reached.
+func (c *Client) SQLQueryWith(ctx context.Context, dbID string, opts SQLQueryOpts, sql string, args ...interface{}) (*SQLQueryResult, error) {
+	var out SQLQueryResult
+	req := sqlQueryRequest{SQL: sql, Args: sqlArgs(args)}
+	if opts.MaxStaleness > 0 {
+		req.MaxStaleness = opts.MaxStaleness.String()
+	}
+	path := fmt.Sprintf("/apps/data/api/databases/%s/query", url.PathEscape(dbID))
+	if err := c.do(ctx, "POST", path, req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

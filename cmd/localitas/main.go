@@ -110,6 +110,16 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
+	case "db":
+		err := dbCommand(context.Background(), newClient(), args[1:], os.Stdout)
+		if errors.Is(err, errDBUsage) {
+			fmt.Fprint(os.Stderr, dbUsage)
+			os.Exit(1)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 	case "files":
 		err := filesCommand(context.Background(), newClient(), args[1:], os.Stdout)
 		if errors.Is(err, errFilesUsage) {
@@ -156,6 +166,8 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "                       Approve the role an app asks for: saved as a role for that app alone")
 	fmt.Fprintln(os.Stderr, "  settings list|get|set|reset")
 	fmt.Fprintln(os.Stderr, "                       The cluster settings: one value every node runs a declared key with")
+	fmt.Fprintln(os.Stderr, "  db migrations list|rollback")
+	fmt.Fprintln(os.Stderr, "                       A database's migrations; run one's down SQL (localitas db for more)")
 	fmt.Fprintln(os.Stderr, "  files copy|quota     Copy a managed file or folder; read or set storage quotas (localitas files for more)")
 	fmt.Fprintln(os.Stderr, "  core-env [--for native|container]")
 	fmt.Fprintln(os.Stderr, "                       Print CORE_URL and LOCALITAS_API_TOKEN of this machine's core, as a")
