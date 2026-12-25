@@ -1,0 +1,88 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+
+	client "github.com/localitas/localitas-go"
+)
+
+var errFilesUsage = errors.New("files usage")
+
+const filesUsage = `Usage: localitas files <subcommand>
+
+Subcommands:
+  copy <node-id> <folder-id|root> <name> [--replace]
+                             Copy a file, or a folder with what is in it, into the folder as <name>;
+                             --replace takes over a file or folder of that name there
+  quota                      Your storage use and quota
+  quota <user-id>            A user's storage use and quota (admin)
+  quota <user-id> set <bytes|unlimited|default>
+                             Set a user's quota (admin)
+`
+
+// filesCommand copies managed files and reads and sets storage quotas, with
+// the filesystem's REST API.
+func filesCommand(ctx context.Context, c *client.Client, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errFilesUsage
+	}
+	switch {
+	case args[0] == "copy" && (len(args) == 4 || len(args) == 5 && args[4] == "--replace"):
+		n, err := c.CopyNode(ctx, args[1], client.CopyTo{ParentID: args[2], Name: args[3], Replace: len(args) == 5})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Copied to %s (%s, %d bytes).\n", n.ID, n.Path, n.Size)
+		return nil
+	case args[0] == "quota" && len(args) == 1:
+		use, err := c.Quota(ctx)
+		if err != nil {
+			return err
+		}
+		printStorageUse(out, use)
+		return nil
+	case args[0] == "quota" && len(args) == 2:
+		use, err := c.UserQuota(ctx, args[1])
+		if err != nil {
+			return err
+		}
+		printStorageUse(out, use)
+		return nil
+	case args[0] == "quota" && len(args) == 4 && args[2] == "set":
+		var quota *int64
+		switch args[3] {
+		case "default":
+		case "unlimited":
+			zero := int64(0)
+			quota = &zero
+		default:
+			n, err := strconv.ParseInt(args[3], 10, 64)
+			if err != nil || n <= 0 {
+				return fmt.Errorf("%s: the quota is a number of bytes above 0, unlimited or default", args[3])
+			}
+			quota = &n
+		}
+		use, err := c.SetUserQuota(ctx, args[1], quota)
+		if err != nil {
+			return err
+		}
+		printStorageUse(out, use)
+		return nil
+	}
+	return errFilesUsage
+}
+
+func printStorageUse(out io.Writer, use *client.StorageUse) {
+	quota := "unlimited"
+	if use.QuotaBytes > 0 {
+		quota = strconv.FormatInt(use.QuotaBytes, 10) + " bytes"
+	}
+	if !use.QuotaSet {
+		quota += " (the default)"
+	}
+	fmt.Fprintf(out, "Used:  %d bytes\nQuota: %s\n", use.UsedBytes, quota)
+}
