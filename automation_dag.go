@@ -87,6 +87,12 @@ type DAGNode struct {
 	Group            string   `json:"group,omitempty"`
 	TeardownFor      []string `json:"teardown_for,omitempty"`
 	OnFailureFailRun bool     `json:"on_failure_fail_run,omitempty"`
+
+	// Mapping and priority (automation_mapping.go): the list the task is
+	// mapped over (MappedOver), and how its waiting weight is made from
+	// PriorityWeight (WeightRule).
+	Expand     *Expand `json:"expand,omitempty"`
+	WeightRule string  `json:"weight_rule,omitempty"`
 }
 
 // Task is a node's settings as an automation task, Airflow's: the tasks it
@@ -111,6 +117,10 @@ type Task struct {
 	RetryExponentialBackoff float64
 	MaxRetryDelay           string
 	ExecutionTimeout        string
+	// WeightRule makes the weight the task waits with from PriorityWeight:
+	// WeightRuleDownstream (core's default), WeightRuleUpstream or
+	// WeightRuleAbsolute.
+	WeightRule string
 }
 
 // WithTask is n with t's task settings.
@@ -126,6 +136,7 @@ func (n DAGNode) WithTask(t Task) DAGNode {
 	n.RetryExponentialBackoff = t.RetryExponentialBackoff
 	n.MaxRetryDelay = t.MaxRetryDelay
 	n.ExecutionTimeout = t.ExecutionTimeout
+	n.WeightRule = t.WeightRule
 	return n
 }
 
@@ -372,7 +383,7 @@ type Param struct {
 }
 
 // reservedNodeIDs are the names templates read a run's context by.
-var reservedNodeIDs = []string{"params", "run", "event"}
+var reservedNodeIDs = []string{"params", "run", "event", "map"}
 
 // PeriodicTrigger runs an automation on Schedule (cron) read in Timezone
 // (IANA; empty takes the cluster's default zone). Catchup is what runs of
@@ -525,6 +536,9 @@ func (n DAGNode) validate() error {
 		return fmt.Errorf("trigger_rule %q is not one of %s", n.TriggerRule, strings.Join(triggerRules, ", "))
 	}
 	if err := n.validateAuthoring(); err != nil {
+		return err
+	}
+	if err := n.validateMapping(); err != nil {
 		return err
 	}
 	retries := 1
