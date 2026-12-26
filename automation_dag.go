@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -52,24 +53,34 @@ const (
 	maxActiveRunsBound = 1000
 	maxCatchupWindow   = 7 * 24 * time.Hour
 	maxSLA             = 30 * 24 * time.Hour
+	// maxRunTimeout bounds dagrun_timeout and execution_timeout.
+	maxRunTimeout       = 30 * 24 * time.Hour
+	maxBackoff          = 10
+	maxActiveTasksBound = 1000
 )
+
+var paramNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 
 // DAGNode is one task of an automation: what it does (its type's settings,
 // as JSON metadata: build one with HTTPNode or SensorNode) and the task
 // settings of WithTask. Core refuses a metadata key the type does not have.
 type DAGNode struct {
-	NodeID            string          `json:"node_id"`
-	NodeType          string          `json:"node_type"`
-	ExecutionStrategy string          `json:"execution_strategy"`
-	Dependencies      []string        `json:"dependencies,omitempty"`
-	Retries           *int            `json:"retries,omitempty"`
-	RetryDelay        string          `json:"retry_delay,omitempty"`
-	Pool              string          `json:"pool,omitempty"`
-	PoolSlots         int             `json:"pool_slots,omitempty"`
-	PriorityWeight    *int            `json:"priority_weight,omitempty"`
-	DependsOnPast     bool            `json:"depends_on_past,omitempty"`
-	TriggerRule       string          `json:"trigger_rule,omitempty"`
-	Metadata          json.RawMessage `json:"metadata,omitempty"`
+	NodeID            string   `json:"node_id"`
+	NodeType          string   `json:"node_type"`
+	ExecutionStrategy string   `json:"execution_strategy"`
+	Dependencies      []string `json:"dependencies,omitempty"`
+	Retries           *int     `json:"retries,omitempty"`
+	RetryDelay        string   `json:"retry_delay,omitempty"`
+	Pool              string   `json:"pool,omitempty"`
+	PoolSlots         int      `json:"pool_slots,omitempty"`
+	PriorityWeight    *int     `json:"priority_weight,omitempty"`
+	DependsOnPast     bool     `json:"depends_on_past,omitempty"`
+	TriggerRule       string   `json:"trigger_rule,omitempty"`
+	// RetryExponentialBackoff, MaxRetryDelay and ExecutionTimeout: see Task.
+	RetryExponentialBackoff float64         `json:"retry_exponential_backoff,omitempty"`
+	MaxRetryDelay           string          `json:"max_retry_delay,omitempty"`
+	ExecutionTimeout        string          `json:"execution_timeout,omitempty"`
+	Metadata                json.RawMessage `json:"metadata,omitempty"`
 
 	// Authoring (automation_authoring.go): the task group it is shown in,
 	// the setups it tears down, and whether its failure fails the run.
@@ -84,16 +95,22 @@ type DAGNode struct {
 // whose PoolSlots it holds while it runs (default_pool when empty),
 // PriorityWeight among the tasks waiting for that pool (higher first; unset
 // is 1), DependsOnPast (runs once its task of the previous run succeeded)
-// and TriggerRule.
+// and TriggerRule. RetryExponentialBackoff (0, or 1 to 10) multiplies the
+// wait before each further retry, up to MaxRetryDelay ("10m", at most
+// 24h); ExecutionTimeout ("2m") bounds each try, in place of the
+// automation's timeout.
 type Task struct {
-	Dependencies   []string
-	Retries        *int
-	RetryDelay     string
-	Pool           string
-	PoolSlots      int
-	PriorityWeight *int
-	DependsOnPast  bool
-	TriggerRule    string
+	Dependencies            []string
+	Retries                 *int
+	RetryDelay              string
+	Pool                    string
+	PoolSlots               int
+	PriorityWeight          *int
+	DependsOnPast           bool
+	TriggerRule             string
+	RetryExponentialBackoff float64
+	MaxRetryDelay           string
+	ExecutionTimeout        string
 }
 
 // WithTask is n with t's task settings.
@@ -106,6 +123,9 @@ func (n DAGNode) WithTask(t Task) DAGNode {
 	n.PriorityWeight = t.PriorityWeight
 	n.DependsOnPast = t.DependsOnPast
 	n.TriggerRule = t.TriggerRule
+	n.RetryExponentialBackoff = t.RetryExponentialBackoff
+	n.MaxRetryDelay = t.MaxRetryDelay
+	n.ExecutionTimeout = t.ExecutionTimeout
 	return n
 }
 
@@ -315,9 +335,44 @@ type DAGConfig struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 	Nodes       []DAGNode `json:"nodes"`
+	// Params are what each run is given, by name: a run triggered by hand
+	// may set them (TriggerOptions.Conf), every other run takes their
+	// defaults. Tasks read them as {{params.<name>}}.
+	Params map[string]Param `json:"params,omitempty"`
 	// Groups are the task groups with dependencies or a tooltip.
 	Groups []Group `json:"groups,omitempty"`
 }
+
+// Param types.
+const (
+	ParamString  = "string"
+	ParamInteger = "integer"
+	ParamNumber  = "number"
+	ParamBoolean = "boolean"
+	ParamArray   = "array"
+	ParamObject  = "object"
+)
+
+// Param is one param of an automation, a JSON-Schema subset core checks a
+// run's conf against: its Type, its Default, the values it may take (Enum;
+// Minimum and Maximum for numbers; MinLength, MaxLength and Pattern, RE2,
+// for strings), and Required (with no default, a run triggered by hand
+// must give it).
+type Param struct {
+	Type        string            `json:"type"`
+	Default     json.RawMessage   `json:"default,omitempty"`
+	Enum        []json.RawMessage `json:"enum,omitempty"`
+	Minimum     *float64          `json:"minimum,omitempty"`
+	Maximum     *float64          `json:"maximum,omitempty"`
+	MinLength   *int              `json:"min_length,omitempty"`
+	MaxLength   *int              `json:"max_length,omitempty"`
+	Pattern     string            `json:"pattern,omitempty"`
+	Required    bool              `json:"required,omitempty"`
+	Description string            `json:"description,omitempty"`
+}
+
+// reservedNodeIDs are the names templates read a run's context by.
+var reservedNodeIDs = []string{"params", "run", "event"}
 
 // PeriodicTrigger runs an automation on Schedule (cron) read in Timezone
 // (IANA; empty takes the cluster's default zone). Catchup is what runs of
@@ -345,14 +400,19 @@ type EventTrigger struct {
 // TriggerConfig is when an automation runs and its run-wide settings:
 // Retries (0-10) and RetryDelay for its tasks that name none,
 // MaxActiveRuns (0: no bound) and SLA, how long after its logical time a
-// run may take before its owner is told it missed it.
+// run may take before its owner is told it missed it. MaxActiveTasks
+// (0: no bound, at most 1000) bounds how many tasks of one run run at once;
+// DagrunTimeout ("2h") marks a run still going that long after its start
+// failed.
 type TriggerConfig struct {
-	Periodic      *PeriodicTrigger `json:"periodic,omitempty"`
-	Event         *EventTrigger    `json:"event,omitempty"`
-	Retries       int              `json:"retries,omitempty"`
-	RetryDelay    string           `json:"retry_delay,omitempty"`
-	MaxActiveRuns int              `json:"max_active_runs,omitempty"`
-	SLA           string           `json:"sla,omitempty"`
+	Periodic       *PeriodicTrigger `json:"periodic,omitempty"`
+	Event          *EventTrigger    `json:"event,omitempty"`
+	Retries        int              `json:"retries,omitempty"`
+	RetryDelay     string           `json:"retry_delay,omitempty"`
+	MaxActiveRuns  int              `json:"max_active_runs,omitempty"`
+	SLA            string           `json:"sla,omitempty"`
+	MaxActiveTasks int              `json:"max_active_tasks,omitempty"`
+	DagrunTimeout  string           `json:"dagrun_timeout,omitempty"`
 }
 
 type CreateAutomationRequest struct {
@@ -427,6 +487,20 @@ func (r CreateAutomationRequest) Validate() error {
 	if err := checkDuration("sla", t.SLA, time.Minute, maxSLA); err != nil {
 		return err
 	}
+	if t.MaxActiveTasks < 0 || t.MaxActiveTasks > maxActiveTasksBound {
+		return fmt.Errorf("max_active_tasks must be 0 to %d, got %d", maxActiveTasksBound, t.MaxActiveTasks)
+	}
+	if err := checkDuration("dagrun_timeout", t.DagrunTimeout, time.Second, maxRunTimeout); err != nil {
+		return err
+	}
+	for name, p := range r.DAGConfig.Params {
+		if !paramNamePattern.MatchString(name) {
+			return fmt.Errorf("param %q: a name is a letter or _ then letters, digits or _", name)
+		}
+		if !oneOf(p.Type, ParamString, ParamInteger, ParamNumber, ParamBoolean, ParamArray, ParamObject) {
+			return fmt.Errorf("param %s: type %q is not one of %s, %s, %s, %s, %s, %s", name, p.Type, ParamString, ParamInteger, ParamNumber, ParamBoolean, ParamArray, ParamObject)
+		}
+	}
 	if p := t.Periodic; p != nil {
 		if !oneOf(p.Catchup, "", CatchupLatest, CatchupAll) {
 			return fmt.Errorf("catchup must be %s or %s, got %q", CatchupLatest, CatchupAll, p.Catchup)
@@ -462,6 +536,18 @@ func (n DAGNode) validate() error {
 	}
 	if n.PoolSlots < 0 || n.PoolSlots > maxPoolSlots {
 		return fmt.Errorf("pool_slots must be 1 to %d, got %d", maxPoolSlots, n.PoolSlots)
+	}
+	if oneOf(n.NodeID, reservedNodeIDs...) {
+		return fmt.Errorf("node_id %q is reserved: templates read the run's %s as {{%s.<name>}}", n.NodeID, n.NodeID, n.NodeID)
+	}
+	if b := n.RetryExponentialBackoff; b != 0 && (b < 1 || b > maxBackoff) {
+		return fmt.Errorf("retry_exponential_backoff must be 0 or from 1 to %d, got %v", maxBackoff, b)
+	}
+	if err := checkDuration("max_retry_delay", n.MaxRetryDelay, time.Second, maxRetryDelay); err != nil {
+		return err
+	}
+	if err := checkDuration("execution_timeout", n.ExecutionTimeout, time.Second, maxRunTimeout); err != nil {
+		return err
 	}
 	switch n.NodeType {
 	case NodeTypeHTTPAPI:
