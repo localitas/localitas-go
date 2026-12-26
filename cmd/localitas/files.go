@@ -25,6 +25,9 @@ Subcommands:
                              Upload a file into the folder (as <name>, else its own name),
                              resumably: a dropped part goes on from where it stopped;
                              a taken name fails unless --rename or --replace
+  add <node-id> [<folder-id|root>] [<name>]
+                             Add a file or folder shared with you to your own files, as a
+                             link in the folder (your root by default)
   quota                      Your storage use and quota
   quota <user-id>            A user's storage use and quota (admin)
   quota <user-id> set <bytes|unlimited|default>
@@ -47,6 +50,20 @@ func filesCommand(ctx context.Context, c *client.Client, args []string, out io.W
 		return nil
 	case args[0] == "upload" && len(args) >= 3 && len(args) <= 5:
 		return uploadCommand(ctx, c, args[1:], out)
+	case args[0] == "add" && len(args) >= 2 && len(args) <= 4:
+		parent, name := "root", ""
+		if len(args) >= 3 {
+			parent = args[2]
+		}
+		if len(args) == 4 {
+			name = args[3]
+		}
+		n, err := c.AddToMyFiles(ctx, args[1], parent, name)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Added %s as %s (%s).\n", args[1], n.ID, n.Path)
+		return nil
 	case args[0] == "quota" && len(args) == 1:
 		use, err := c.Quota(ctx)
 		if err != nil {
