@@ -168,7 +168,8 @@ func AsyncCallFrom(r *http.Request) AsyncCall {
 	return AsyncCall{RunID: r.Header.Get(AutomationRunIDHeader), IdempotencyKey: r.Header.Get(IdempotencyKeyHeader)}
 }
 
-// PublishResult completes run runID with status ("completed" when empty),
+// PublishResult completes run runID with status ("completed" when empty,
+// "failed", or CompletionSkipped to skip the task the call was),
 // the work's encoded result (any JSON value: object, list, string, number;
 // nil for none) and, for a failure, its error. It names no try: prefer
 // Complete with the AsyncCall, which core restricts to the try it called.
