@@ -70,6 +70,12 @@ type DAGNode struct {
 	DependsOnPast     bool            `json:"depends_on_past,omitempty"`
 	TriggerRule       string          `json:"trigger_rule,omitempty"`
 	Metadata          json.RawMessage `json:"metadata,omitempty"`
+
+	// Authoring (automation_authoring.go): the task group it is shown in,
+	// the setups it tears down, and whether its failure fails the run.
+	Group            string   `json:"group,omitempty"`
+	TeardownFor      []string `json:"teardown_for,omitempty"`
+	OnFailureFailRun bool     `json:"on_failure_fail_run,omitempty"`
 }
 
 // Task is a node's settings as an automation task, Airflow's: the tasks it
@@ -309,6 +315,8 @@ type DAGConfig struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 	Nodes       []DAGNode `json:"nodes"`
+	// Groups are the task groups with dependencies or a tooltip.
+	Groups []Group `json:"groups,omitempty"`
 }
 
 // PeriodicTrigger runs an automation on Schedule (cron) read in Timezone
@@ -439,8 +447,11 @@ func (n DAGNode) validate() error {
 	if !oneOf(n.ExecutionStrategy, "", StrategyRaftLeader, StrategyAnyNode, StrategyAllNodes, StrategyLocalOnly) {
 		return fmt.Errorf("execution_strategy %q is not one of %s, %s, %s, %s", n.ExecutionStrategy, StrategyRaftLeader, StrategyAnyNode, StrategyAllNodes, StrategyLocalOnly)
 	}
-	if !oneOf(n.TriggerRule, "", RuleAllSuccess, RuleAllDone, RuleOneSuccess, RuleOneFailed, RuleNoneFailed) {
-		return fmt.Errorf("trigger_rule %q is not one of %s, %s, %s, %s, %s", n.TriggerRule, RuleAllSuccess, RuleAllDone, RuleOneSuccess, RuleOneFailed, RuleNoneFailed)
+	if !oneOf(n.TriggerRule, append([]string{""}, triggerRules...)...) {
+		return fmt.Errorf("trigger_rule %q is not one of %s", n.TriggerRule, strings.Join(triggerRules, ", "))
+	}
+	if err := n.validateAuthoring(); err != nil {
+		return err
 	}
 	retries := 1
 	if n.Retries != nil {
@@ -465,6 +476,12 @@ func (n DAGNode) validate() error {
 			return fmt.Errorf("sensor metadata: %w", err)
 		}
 		return s.validate()
+	case NodeTypeBranch:
+		var b Branch
+		if err := decodeStrict(n.Metadata, &b); err != nil {
+			return fmt.Errorf("branch metadata: %w", err)
+		}
+		return b.validate()
 	}
 	return nil
 }
