@@ -429,6 +429,14 @@ type TriggerConfig struct {
 	SLA            string        `json:"sla,omitempty"`
 	MaxActiveTasks int           `json:"max_active_tasks,omitempty"`
 	DagrunTimeout  string        `json:"dagrun_timeout,omitempty"`
+
+	// Deadlines are when a run not finished yet is late; OnFailure,
+	// OnSuccess and OnRetry start an automation when a run or a task's try
+	// ends so (automation_subruns.go).
+	Deadlines []Deadline `json:"deadlines,omitempty"`
+	OnFailure *Callback  `json:"on_failure,omitempty"`
+	OnSuccess *Callback  `json:"on_success,omitempty"`
+	OnRetry   *Callback  `json:"on_retry,omitempty"`
 }
 
 type CreateAutomationRequest struct {
@@ -507,6 +515,9 @@ func (r CreateAutomationRequest) Validate() error {
 		return fmt.Errorf("max_active_tasks must be 0 to %d, got %d", maxActiveTasksBound, t.MaxActiveTasks)
 	}
 	if err := checkDuration("dagrun_timeout", t.DagrunTimeout, time.Second, maxRunTimeout); err != nil {
+		return err
+	}
+	if err := validateDeadlinesAndCallbacks(t, r.DAGConfig.Nodes); err != nil {
 		return err
 	}
 	for name, p := range r.DAGConfig.Params {
@@ -593,6 +604,12 @@ func (n DAGNode) validate() error {
 			return fmt.Errorf("approval metadata: %w", err)
 		}
 		return a.validate()
+	case NodeTypeRunAutomation:
+		var s RunAutomation
+		if err := decodeStrict(n.Metadata, &s); err != nil {
+			return fmt.Errorf("run_automation metadata: %w", err)
+		}
+		return s.validate()
 	}
 	return nil
 }
