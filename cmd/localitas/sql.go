@@ -32,7 +32,8 @@ Output: one document per statement. JSON is one object per line: a read is
 CSV and TSV write a header row; NULL is null in JSON and an empty field in CSV/TSV.
 
 Exit codes: 0 success, 1 SQL error (or core failed it), 2 usage error,
-3 database not found or not yours, 4 core not found or not answering.
+3 database not found or not yours, 4 core not found, not answering, or not
+able to answer now (503: run it again).
 `
 
 // sqlIO is where `localitas sql` reads and writes, and whether stdin and
