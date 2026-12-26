@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 
 	client "github.com/localitas/localitas-go"
 )
@@ -18,6 +21,10 @@ Subcommands:
   copy <node-id> <folder-id|root> <name> [--replace]
                              Copy a file, or a folder with what is in it, into the folder as <name>;
                              --replace takes over a file or folder of that name there
+  upload <file> <folder-id|root> [<name>] [--rename|--replace]
+                             Upload a file into the folder (as <name>, else its own name),
+                             resumably: a dropped part goes on from where it stopped;
+                             a taken name fails unless --rename or --replace
   quota                      Your storage use and quota
   quota <user-id>            A user's storage use and quota (admin)
   quota <user-id> set <bytes|unlimited|default>
@@ -38,6 +45,8 @@ func filesCommand(ctx context.Context, c *client.Client, args []string, out io.W
 		}
 		fmt.Fprintf(out, "Copied to %s (%s, %d bytes).\n", n.ID, n.Path, n.Size)
 		return nil
+	case args[0] == "upload" && len(args) >= 3 && len(args) <= 5:
+		return uploadCommand(ctx, c, args[1:], out)
 	case args[0] == "quota" && len(args) == 1:
 		use, err := c.Quota(ctx)
 		if err != nil {
@@ -74,6 +83,45 @@ func filesCommand(ctx context.Context, c *client.Client, args []string, out io.W
 		return nil
 	}
 	return errFilesUsage
+}
+
+// uploadCommand uploads file (args[0]) into folder args[1], as args[2] when
+// it is a name, with --rename or --replace for a taken name.
+func uploadCommand(ctx context.Context, c *client.Client, args []string, out io.Writer) error {
+	file, folder := args[0], args[1]
+	name := filepath.Base(file)
+	var opts client.UploadOptions
+	for _, a := range args[2:] {
+		switch a {
+		case "--rename":
+			opts.Conflict = "rename"
+		case "--replace":
+			opts.Conflict = "replace"
+		default:
+			if strings.HasPrefix(a, "--") {
+				return errFilesUsage
+			}
+			name = a
+		}
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if st.IsDir() {
+		return fmt.Errorf("%s is a folder; upload its files", file)
+	}
+	n, err := c.UploadFile(ctx, folder, name, f, st.Size(), opts)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Uploaded %s (%s, %d bytes).\n", n.ID, n.Path, n.Size)
+	return nil
 }
 
 func printStorageUse(out io.Writer, use *client.StorageUse) {
