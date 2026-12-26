@@ -118,17 +118,19 @@ func (a *AutomationClient) SetTaskState(ctx context.Context, runID, task string,
 // them (Downstream) or before them (Upstream), only those that failed
 // (OnlyFailed), in this run and, with Past or Future, in the automation's
 // runs with an earlier or later logical time, within Start and End when
-// set; and why.
+// set; and why. A cleared run keeps the version it ran; RunOnLatest moves
+// it onto the automation's current version.
 type ClearTasks struct {
-	Tasks      []string   `json:"tasks,omitempty"`
-	Downstream bool       `json:"downstream,omitempty"`
-	Upstream   bool       `json:"upstream,omitempty"`
-	OnlyFailed bool       `json:"only_failed,omitempty"`
-	Past       bool       `json:"past,omitempty"`
-	Future     bool       `json:"future,omitempty"`
-	Start      *time.Time `json:"-"`
-	End        *time.Time `json:"-"`
-	Reason     string     `json:"reason,omitempty"`
+	Tasks       []string   `json:"tasks,omitempty"`
+	Downstream  bool       `json:"downstream,omitempty"`
+	Upstream    bool       `json:"upstream,omitempty"`
+	OnlyFailed  bool       `json:"only_failed,omitempty"`
+	Past        bool       `json:"past,omitempty"`
+	Future      bool       `json:"future,omitempty"`
+	Start       *time.Time `json:"-"`
+	End         *time.Time `json:"-"`
+	Reason      string     `json:"reason,omitempty"`
+	RunOnLatest bool       `json:"run_on_latest,omitempty"`
 }
 
 // ClearedRun is what a clear did to one other run of the range.

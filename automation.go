@@ -36,8 +36,16 @@ type AutomationRun struct {
 	// is its next); LogicalTime is the slot or moment it stands for.
 	TryNumber   int        `json:"try_number,omitempty"`
 	LogicalTime *time.Time `json:"logical_time,omitempty"`
+	// EventData is the data of the event that started the run, or, for any
+	// other run, its params resolved (the defaults with its conf over them).
+	EventData json.RawMessage `json:"event_data,omitempty"`
 	// Steps are every try of every task, as GetRun reads them.
 	Steps []AutomationTask `json:"steps,omitempty"`
+	// VersionID is the automation's version the run runs for its whole life
+	// (Version its number, as GetRun reads it); empty for a run made before
+	// versions, which runs the latest.
+	VersionID string `json:"version_id,omitempty"`
+	Version   int    `json:"version,omitempty"`
 }
 
 type Automation struct {
@@ -62,6 +70,10 @@ type Automation struct {
 	// lists it: an inactive job keeps its runs and does not run until its
 	// app lists it again or an admin deletes it.
 	InactiveSince *time.Time `json:"inactive_since,omitempty"`
+	// Version is its current version (VersionID its ID): what a run created
+	// now runs (Versions).
+	Version   int    `json:"version,omitempty"`
+	VersionID string `json:"version_id,omitempty"`
 }
 
 func (a *AutomationClient) List(ctx context.Context) ([]Automation, error) {
@@ -88,10 +100,43 @@ func (a *AutomationClient) Create(ctx context.Context, req CreateAutomationReque
 }
 
 // Trigger runs the automation automationID names now: its ID, or, for a
-// job an app declared, the key it was declared under.
+// job an app declared, the key it was declared under. Its params take
+// their defaults.
 func (a *AutomationClient) Trigger(ctx context.Context, automationID string) (*AutomationRun, error) {
+	return a.TriggerWithOptions(ctx, automationID, TriggerOptions{})
+}
+
+// TriggerOptions are what a run asked for by hand is given. Conf sets some
+// of the automation's params (a JSON object: a struct of yours, or
+// json.RawMessage); core checks it against them and refuses it (a 400
+// *APIError naming what is wrong) or stores the params with their defaults
+// under it, as the run's EventData. IdempotencyKey names the run: the same
+// trigger sent again makes no second run and returns the run the key made;
+// the key with another conf is a 409 *APIError. TriggerInfo says why.
+type TriggerOptions struct {
+	Conf           any
+	IdempotencyKey string
+	TriggerInfo    string
+}
+
+// triggerRequest is a trigger's body.
+type triggerRequest struct {
+	TriggerInfo string `json:"trigger_info,omitempty"`
+	Conf        any    `json:"conf,omitempty"`
+}
+
+// TriggerWithOptions runs the automation automationID names now with opts.
+func (a *AutomationClient) TriggerWithOptions(ctx context.Context, automationID string, opts TriggerOptions) (*AutomationRun, error) {
+	var header http.Header
+	if opts.IdempotencyKey != "" {
+		header = http.Header{IdempotencyKeyHeader: {opts.IdempotencyKey}}
+	}
+	var body any
+	if opts.Conf != nil || opts.TriggerInfo != "" {
+		body = triggerRequest{TriggerInfo: opts.TriggerInfo, Conf: opts.Conf}
+	}
 	var run AutomationRun
-	err := a.client.do(ctx, "POST", fmt.Sprintf("/apps/automation/api/automations/%s/trigger", url.PathEscape(automationID)), nil, &run)
+	err := a.client.doWithHeader(ctx, "POST", fmt.Sprintf("/apps/automation/api/automations/%s/trigger", url.PathEscape(automationID)), header, body, &run)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +177,8 @@ func AsyncCallFrom(r *http.Request) AsyncCall {
 	return AsyncCall{RunID: r.Header.Get(AutomationRunIDHeader), IdempotencyKey: r.Header.Get(IdempotencyKeyHeader)}
 }
 
-// PublishResult completes run runID with status ("completed" when empty),
+// PublishResult completes run runID with status ("completed" when empty,
+// "failed", or CompletionSkipped to skip the task the call was),
 // the work's encoded result (any JSON value: object, list, string, number;
 // nil for none) and, for a failure, its error. It names no try: prefer
 // Complete with the AsyncCall, which core restricts to the try it called.

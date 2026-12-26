@@ -35,7 +35,7 @@ func TestAutomationAssetsCommand_CreateEmitEventsLs(t *testing.T) {
 
 	for range 2 {
 		out.Reset()
-		if err := automationCommand(ctx, c2, []string{"assets", "emit", id, "--data", `{"rows":7}`, "--key", name + "-1"}, &out); err != nil {
+		if err := automationCommand(ctx, c2, []string{"assets", "emit", id, "--data", `{"rows":7}`, "--idempotency-key", name + "-1"}, &out); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(out.String(), "of asset "+id+" recorded") {

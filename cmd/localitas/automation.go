@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,9 @@ var errAutomationUsage = errors.New("automation usage")
 const automationUsage = `Usage: localitas automation <subcommand>
 
 Subcommands:
+  trigger <automation> [--conf JSON] [--idempotency-key KEY] [--reason TEXT]
+                                     Run an automation now; --conf sets some of its params ('{"city":"Lyon"}'),
+                                     --idempotency-key makes a trigger sent again return the run it made
   runs <automation> [--limit N]      An automation's newest runs (by ID, or an app job's key)
   run <run>                          One run and its tasks' newest tries
   cancel <run> [--reason TEXT]       Mark a run still going failed: its running task stops, the rest is skipped
@@ -26,25 +30,32 @@ Subcommands:
                                      End a run still going in that state
   mark <run> <task> success|failed|skipped [--downstream] [--upstream] [--reason TEXT]
                                      Mark a task (and the tasks after or before it); the run goes on from it
-  clear <run> [TASK...] [--downstream] [--upstream] [--only-failed] [--past] [--future] [--reason TEXT]
-                                     Run tasks again (every task when none is named), with their retries
+  clear <run> [TASK...] [--downstream] [--upstream] [--only-failed] [--past] [--future] [--latest] [--reason TEXT]
+                                     Run tasks again (every task when none is named), with their retries;
+                                     the run keeps its version, or with --latest runs the automation's current one
   rerun <run> [--from start|failed]  Run a finished run again as its next try
+  versions <automation>              The automation's versions, newest first
+  versions <automation> <N>          Version N's code, as YAML
+  diff <automation> <A> <B>          What changed from version A to version B
+  export <automation> [--version N] [--out FILE]
+                                     The automation as a YAML document (its current version, or version N)
+  import <FILE|->                    Create your automation from a YAML document, or update yours of its name
   assets ls                          Your assets
   assets create <name> [--uri URI] [--kind data|file|folder] [--ref ID]
                                      Make an asset (a file or folder asset names its managed file or folder by ID)
-  assets emit <asset> [--data JSON] [--key KEY]
-                                     Record an update of an asset (KEY: its Idempotency-Key)
+  assets emit <asset> [--data JSON] [--idempotency-key KEY]
+                                     Record an update of an asset, keyed by KEY when given
   assets events <asset> [--limit N]  An asset's newest events
 `
 
 // controlFlags are the flags the automation subcommands take, and the
 // arguments left.
 type controlFlags struct {
-	args                                         []string
-	reason, from                                 string
-	uri, kind, ref, data, key                    string
-	limit                                        int
-	downstream, upstream, onlyFailed, past, futr bool
+	args                                                 []string
+	reason, from, out, conf, key                         string
+	uri, kind, ref, data                                 string
+	limit, version                                       int
+	downstream, upstream, onlyFailed, past, futr, latest bool
 }
 
 func parseControlFlags(args []string) (controlFlags, error) {
@@ -72,7 +83,11 @@ func parseControlFlags(args []string) (controlFlags, error) {
 			f.ref, err = value()
 		case "--data":
 			f.data, err = value()
-		case "--key":
+		case "--conf":
+			if f.conf, err = value(); err == nil && !json.Valid([]byte(f.conf)) {
+				err = fmt.Errorf("--conf must be a JSON object, not %q", f.conf)
+			}
+		case "--idempotency-key":
 			f.key, err = value()
 		case "--limit":
 			var v string
@@ -81,6 +96,17 @@ func parseControlFlags(args []string) (controlFlags, error) {
 					err = fmt.Errorf("--limit must be a positive number, not %q", v)
 				}
 			}
+		case "--version":
+			var v string
+			if v, err = value(); err == nil {
+				if f.version, err = strconv.Atoi(v); err != nil || f.version < 1 {
+					err = fmt.Errorf("--version must be a version number, not %q", v)
+				}
+			}
+		case "--out":
+			f.out, err = value()
+		case "--latest":
+			f.latest = true
 		case "--downstream":
 			f.downstream = true
 		case "--upstream":
@@ -119,6 +145,24 @@ func automationCommand(ctx context.Context, c *client.Client, args []string, out
 	}
 	a := c.Automation()
 	switch {
+	case args[0] == "trigger" && len(f.args) == 1:
+		opts := client.TriggerOptions{IdempotencyKey: f.key, TriggerInfo: f.reason}
+		if f.conf != "" {
+			opts.Conf = json.RawMessage(f.conf)
+		}
+		run, err := a.TriggerWithOptions(ctx, f.args[0], opts)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Run %s started (%s)", run.ID, run.Status)
+		if len(run.EventData) > 0 {
+			var params bytes.Buffer
+			if json.Compact(&params, run.EventData) == nil {
+				fmt.Fprintf(out, " with params %s", params.String())
+			}
+		}
+		fmt.Fprintln(out, ".")
+		return nil
 	case args[0] == "runs" && len(f.args) == 1:
 		runs, err := a.ListRuns(ctx, f.args[0], f.limit, 0)
 		if err != nil {
@@ -161,7 +205,7 @@ func automationCommand(ctx context.Context, c *client.Client, args []string, out
 		return nil
 	case args[0] == "clear" && len(f.args) >= 1:
 		res, err := a.Clear(ctx, f.args[0], client.ClearTasks{Tasks: f.args[1:], Downstream: f.downstream, Upstream: f.upstream, OnlyFailed: f.onlyFailed,
-			Past: f.past, Future: f.futr, Reason: f.reason})
+			Past: f.past, Future: f.futr, Reason: f.reason, RunOnLatest: f.latest})
 		if err != nil {
 			return err
 		}
@@ -190,6 +234,69 @@ func automationCommand(ctx context.Context, c *client.Client, args []string, out
 			return err
 		}
 		fmt.Fprintf(out, "Run %s is running again (try %d).\n", run.ID, run.TryNumber)
+		return nil
+	case args[0] == "versions" && len(f.args) == 1:
+		vs, err := a.Versions(ctx, f.args[0])
+		if err != nil {
+			return err
+		}
+		for _, v := range vs.Versions {
+			current := ""
+			if v.Version == vs.Current {
+				current = "  (current)"
+			}
+			fmt.Fprintf(out, "v%-4d %s  by %-24s %d run(s)%s\n", v.Version, v.CreatedAt.UTC().Format(time.RFC3339), v.CreatedBy, v.Runs, current)
+		}
+		return nil
+	case args[0] == "versions" && len(f.args) == 2:
+		n, err := strconv.Atoi(f.args[1])
+		if err != nil || n < 1 {
+			return fmt.Errorf("a version is a number from 1, not %q", f.args[1])
+		}
+		doc, err := a.Export(ctx, f.args[0], n)
+		if err != nil {
+			return err
+		}
+		_, err = out.Write(doc)
+		return err
+	case args[0] == "diff" && len(f.args) == 3:
+		from, err1 := strconv.Atoi(f.args[1])
+		to, err2 := strconv.Atoi(f.args[2])
+		if err1 != nil || err2 != nil {
+			return fmt.Errorf("diff takes two version numbers, not %q and %q", f.args[1], f.args[2])
+		}
+		d, err := a.DiffVersions(ctx, f.args[0], from, to)
+		if err != nil {
+			return err
+		}
+		printDiff(out, d)
+		return nil
+	case args[0] == "export" && len(f.args) == 1:
+		doc, err := a.Export(ctx, f.args[0], f.version)
+		if err != nil {
+			return err
+		}
+		if f.out != "" {
+			return os.WriteFile(f.out, doc, 0o644)
+		}
+		_, err = out.Write(doc)
+		return err
+	case args[0] == "import" && len(f.args) == 1:
+		var doc []byte
+		var err error
+		if f.args[0] == "-" {
+			doc, err = io.ReadAll(os.Stdin)
+		} else {
+			doc, err = os.ReadFile(f.args[0])
+		}
+		if err != nil {
+			return err
+		}
+		auto, err := a.Import(ctx, doc)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Automation %s (%s) is at version %d.\n", auto.Name, auto.ID, auto.Version)
 		return nil
 	}
 	return errAutomationUsage
@@ -273,6 +380,37 @@ func assetsCommand(ctx context.Context, c *client.Client, args []string, out io.
 	return errAutomationUsage
 }
 
+func printDiff(out io.Writer, d *client.VersionDiff) {
+	fmt.Fprintf(out, "v%d -> v%d", d.From, d.To)
+	if d.Same {
+		fmt.Fprint(out, ": runs the same")
+	}
+	fmt.Fprintln(out)
+	or := func(s string) string {
+		if s == "" {
+			return "(none)"
+		}
+		return s
+	}
+	for _, n := range d.NodesAdded {
+		fmt.Fprintf(out, "+ task %s\n", n)
+	}
+	for _, n := range d.NodesRemoved {
+		fmt.Fprintf(out, "- task %s\n", n)
+	}
+	for _, n := range d.NodesChanged {
+		for _, c := range n.Fields {
+			fmt.Fprintf(out, "~ task %s %s: %s -> %s\n", n.NodeID, c.Path, or(c.Before), or(c.After))
+		}
+	}
+	for _, c := range d.Trigger {
+		fmt.Fprintf(out, "~ trigger %s: %s -> %s\n", c.Path, or(c.Before), or(c.After))
+	}
+	for _, c := range d.DAG {
+		fmt.Fprintf(out, "~ %s (metadata): %s -> %s\n", c.Path, or(c.Before), or(c.After))
+	}
+}
+
 func printRunLine(out io.Writer, r client.AutomationRun) {
 	started := "-"
 	if r.StartedAt != nil {
@@ -287,6 +425,9 @@ func printRunLine(out io.Writer, r client.AutomationRun) {
 
 func printRun(out io.Writer, r *client.AutomationRun) {
 	printRunLine(out, *r)
+	if r.Version > 0 {
+		fmt.Fprintf(out, "  runs version %d\n", r.Version)
+	}
 	latest := map[string]client.AutomationTask{}
 	var order []string
 	for _, s := range r.Steps {

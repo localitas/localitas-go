@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"time"
 )
@@ -173,18 +174,12 @@ func (a *AutomationClient) EmitAssetEvent(ctx context.Context, id string, data a
 	body := struct {
 		Data any `json:"data,omitempty"`
 	}{data}
-	b, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	var headers []string
+	header := http.Header{}
 	if idempotencyKey != "" {
-		headers = []string{IdempotencyKeyHeader, idempotencyKey}
+		header.Set(IdempotencyKeyHeader, idempotencyKey)
 	}
-	ctx, cancel := bounded(ctx)
-	defer cancel()
 	var out AssetEvent
-	if err := a.client.sendWith(ctx, "POST", assetPath(id)+"/events", "application/json", bytes.NewReader(b), &out, headers); err != nil {
+	if err := a.client.doWithHeader(ctx, "POST", assetPath(id)+"/events", header, body, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
