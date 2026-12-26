@@ -10,17 +10,21 @@ import (
 // FileNode is a file or folder of a person's managed storage, by its ID.
 // Path is only for showing where it is.
 type FileNode struct {
-	ID         string `json:"id"`
-	OwnerID    string `json:"owner_id"`
-	ParentID   string `json:"parent_id,omitempty"`
-	Name       string `json:"name"`
-	Path       string `json:"path"`
-	Kind       string `json:"kind"`
-	Size       int64  `json:"size"`
-	MimeType   string `json:"mime_type,omitempty"`
-	Hash       string `json:"hash,omitempty"`
-	ModifiedAt int64  `json:"modified_at"`
-	CreatedAt  int64  `json:"created_at"`
+	ID       string `json:"id"`
+	OwnerID  string `json:"owner_id"`
+	ParentID string `json:"parent_id,omitempty"`
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	Kind     string `json:"kind"`
+	Size     int64  `json:"size"`
+	MimeType string `json:"mime_type,omitempty"`
+	Hash     string `json:"hash,omitempty"`
+	// LinkTargetID and TargetKind are a link's item and its kind ("dir" for
+	// a folder added to one's files).
+	LinkTargetID string `json:"link_target_id,omitempty"`
+	TargetKind   string `json:"target_kind,omitempty"`
+	ModifiedAt   int64  `json:"modified_at"`
+	CreatedAt    int64  `json:"created_at"`
 }
 
 // CopyTo is where CopyNode puts the copy: the folder (its node ID, or "" or
@@ -121,4 +125,33 @@ func (c *Client) GroupMemberIDs(ctx context.Context, groupID string) ([]string, 
 		return nil, err
 	}
 	return out.UserIDs, nil
+}
+
+type linkRequest struct {
+	Kind     string `json:"kind"`
+	ParentID string `json:"parent_id"`
+	Name     string `json:"name"`
+	TargetID string `json:"target_id"`
+	Conflict string `json:"conflict"`
+}
+
+// AddToMyFiles adds item itemID, a file or folder shared with the caller,
+// to their own files: a link in folder parentID ("root" for the root),
+// named name (the item's own name when ""), named apart where the name is
+// taken. The link grants nothing: it leads only as far as the share does,
+// and is not listed once the share ends. It returns the link, whose
+// TargetKind is the item's kind.
+func (c *Client) AddToMyFiles(ctx context.Context, itemID, parentID, name string) (*FileNode, error) {
+	if name == "" {
+		var item FileNode
+		if err := c.do(ctx, "GET", "/apps/filesystem/api/nodes/"+url.PathEscape(itemID), nil, &item); err != nil {
+			return nil, err
+		}
+		name = item.Name
+	}
+	var out FileNode
+	if err := c.do(ctx, "POST", "/apps/filesystem/api/nodes", linkRequest{Kind: "link", ParentID: parentID, Name: name, TargetID: itemID, Conflict: "rename"}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }

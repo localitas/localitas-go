@@ -18,6 +18,9 @@ Subcommands:
   copy <node-id> <folder-id|root> <name> [--replace]
                              Copy a file, or a folder with what is in it, into the folder as <name>;
                              --replace takes over a file or folder of that name there
+  add <node-id> [<folder-id|root>] [<name>]
+                             Add a file or folder shared with you to your own files, as a
+                             link in the folder (your root by default)
   quota                      Your storage use and quota
   quota <user-id>            A user's storage use and quota (admin)
   quota <user-id> set <bytes|unlimited|default>
@@ -37,6 +40,20 @@ func filesCommand(ctx context.Context, c *client.Client, args []string, out io.W
 			return err
 		}
 		fmt.Fprintf(out, "Copied to %s (%s, %d bytes).\n", n.ID, n.Path, n.Size)
+		return nil
+	case args[0] == "add" && len(args) >= 2 && len(args) <= 4:
+		parent, name := "root", ""
+		if len(args) >= 3 {
+			parent = args[2]
+		}
+		if len(args) == 4 {
+			name = args[3]
+		}
+		n, err := c.AddToMyFiles(ctx, args[1], parent, name)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Added %s as %s (%s).\n", args[1], n.ID, n.Path)
 		return nil
 	case args[0] == "quota" && len(args) == 1:
 		use, err := c.Quota(ctx)

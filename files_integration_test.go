@@ -174,3 +174,33 @@ func TestShareItems_AllOrNothingAndGroupMembers(t *testing.T) {
 		t.Fatalf("the viewers group's members: %v", ids)
 	}
 }
+
+// Bob adds a file Alice shares with him to his own files through node 1
+// and reads it through the link on node 2; once Alice stops sharing it, the
+// link is not listed and reads nothing.
+func TestAddToMyFiles_AShareInBobsOwnFiles(t *testing.T) {
+	ctx := context.Background()
+	alice := New(integNodeURL(t, 2)).WithToken(integToken)
+	bob := New(integNodeURL(t, 1)).WithToken(bobToken)
+	item := uploadFile(t, alice, fmt.Sprintf("sdk-go-add-%d.txt", time.Now().UnixNano()), "shared bytes")
+	if _, err := alice.ShareItems(ctx, ShareRequest{ItemIDs: []string{item.ID}, UserID: bobID, Level: "read"}); err != nil {
+		t.Fatal(err)
+	}
+	link, err := bob.AddToMyFiles(ctx, item.ID, "root", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if link.Kind != "link" || link.LinkTargetID != item.ID || link.TargetKind != "file" || link.Name != item.Name {
+		t.Fatalf("the link: %+v", link)
+	}
+	if got := nodeContent(t, integNodeURL(t, 2), bobToken, link.ID); got != "shared bytes" {
+		t.Fatalf("the link reads %q through node 2", got)
+	}
+	if err := alice.Do(ctx, "DELETE", "/apps/filesystem/ui/nodes/"+url.PathEscape(item.ID)+"/shares?user_id="+bobID, nil, nil); err != nil {
+		t.Fatalf("alice stops sharing: %v", err)
+	}
+	var apiErr *APIError
+	if err := bob.Do(ctx, "GET", "/apps/filesystem/api/nodes/"+url.PathEscape(link.ID)+"/content", nil, nil); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+		t.Fatalf("the link once the share ended: %v, want 404", err)
+	}
+}
