@@ -52,12 +52,19 @@ type ReadyAnswer struct {
 // It returns ctx's error when ctx ends, and any other failure, a fault no
 // waiting mends, as is.
 func (c *Client) WaitReady(ctx context.Context, phase string) error {
+	_, err := c.waitReady(ctx, phase)
+	return err
+}
+
+// waitReady is WaitReady, reporting whether the node was not at phase when
+// first asked.
+func (c *Client) waitReady(ctx context.Context, phase string) (waited bool, err error) {
 	redial := redialFirst
-	for {
+	for again := false; ; again = true {
 		ans, retryAfter, err := c.askReady(ctx, phase)
 		switch {
 		case err == nil && ans.Ready:
-			return nil
+			return again, nil
 		case err == nil:
 			redial = redialFirst
 			if ans.Phase != "draining" && ans.Phase != "stopped" {
@@ -66,22 +73,48 @@ func (c *Client) WaitReady(ctx context.Context, phase string) error {
 			// A draining node answers at once until its HTTP stops; core
 			// says when to ask again.
 			if err := sleepCtx(ctx, retryAfter); err != nil {
-				return err
+				return true, err
 			}
 		case ctx.Err() != nil:
-			return ctx.Err()
+			return true, ctx.Err()
 		case coreDown(err):
 			// Core's process is not running or not yet listening: the one
 			// case with no event to wait on, so dial again after a bounded
 			// backoff.
 			if err := sleepCtx(ctx, redial); err != nil {
-				return err
+				return true, err
 			}
 			redial = min(2*redial, redialMax)
 		default:
-			return err
+			return true, err
 		}
 	}
+}
+
+// defaultRetryAfter is how long to wait before asking a ready node again
+// that answered 503 without saying how long.
+const defaultRetryAfter = time.Second
+
+// waitToAskAgain waits, after a call failed with err because core could not
+// take it (notReady), until it may be asked again: until the node is ready
+// (WaitReady), and, when it was ready already, for the Retry-After of its
+// 503 (its store could not take the call now: no leader, a shard moving),
+// bounded by ctx. Asking such a node again at once is refused again, as fast
+// as it can answer.
+func (c *Client) waitToAskAgain(ctx context.Context, err error) error {
+	waited, werr := c.waitReady(ctx, PhaseReady)
+	if werr != nil || waited {
+		return werr
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusServiceUnavailable {
+		return nil
+	}
+	wait := apiErr.RetryAfter
+	if wait <= 0 {
+		wait = defaultRetryAfter
+	}
+	return sleepCtx(ctx, wait)
 }
 
 // askReady asks core's readiness endpoint once, held up to readyPollTimeout,

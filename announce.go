@@ -49,8 +49,11 @@ func (c *Client) Announce(ln net.Listener) *Announcement {
 		defer close(a.done)
 		defer abort()
 		redial := redialFirst
+		// refused is the last registration's 503: a ready node's is asked
+		// again after its Retry-After.
+		var refused error
 		for {
-			if err := c.WaitReady(ctx, PhaseReady); err != nil {
+			if err := c.waitToAskAgain(ctx, refused); err != nil {
 				if ctx.Err() == nil {
 					slog.Error("waiting for core to be ready failed; the app is not announced", "url", appURL, "error", err)
 				}
@@ -62,6 +65,7 @@ func (c *Client) Announce(ln net.Listener) *Announcement {
 			err := c.do(attempt, "POST", "/apps/ext", struct {
 				URL string `json:"url"`
 			}{appURL}, &app)
+			refused = nil
 			switch {
 			case err == nil:
 				a.name = app.Name
@@ -80,6 +84,7 @@ func (c *Client) Announce(ln net.Listener) *Announcement {
 				redial = min(2*redial, redialMax)
 			case notReady(err):
 				slog.Info("core is not ready to take the app; waiting for it", "url", appURL, "error", err)
+				refused = err
 			default:
 				slog.Error("core refused the app; it is not announced", "url", appURL, "error", err)
 				return
