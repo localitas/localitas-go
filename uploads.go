@@ -50,7 +50,9 @@ func (o UploadOptions) retries() int {
 // for the root) as name, as a resumable upload (tus 1.0,
 // /apps/filesystem/api/uploads): a part at a time, and after a part that
 // failed (a dropped connection, a node restarting) from where core says the
-// upload is, so nothing sent twice and nothing lost. It returns the file.
+// upload is, so nothing sent twice and nothing lost. A request answered 409
+// while an earlier request (a dropped part) still holds the upload is tried
+// again the same way, within opts.Retries. It returns the file.
 // Refusals come as an *APIError: 413 past core.apps.filesystem.upload.max_bytes,
 // 507 past the owner's quota or a full disk (at the start, or at the end
 // when another upload took the room meanwhile), 409 a taken name, 404 a
@@ -78,6 +80,26 @@ func (c *Client) UploadFile(ctx context.Context, parentID, name string, r io.Rea
 	}
 	var offset int64
 	failed := 0
+	// retry waits before trying again after a request that failed with err
+	// or answered status, and is the error once the retries are spent.
+	retry := func(method string, status int, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		failed++
+		if failed > opts.retries() {
+			if err != nil {
+				return fmt.Errorf("upload %s: %w", name, err)
+			}
+			return &APIError{Method: method, Path: at, StatusCode: status, Body: fmt.Sprintf("core answered %d %d times", status, failed)}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(failed) * 500 * time.Millisecond):
+			return nil
+		}
+	}
 	for {
 		end := min(offset+opts.chunk(), size)
 		resp, err := c.tus(ctx, http.MethodPatch, at, io.NewSectionReader(r, offset, end-offset), end-offset,
@@ -98,41 +120,54 @@ func (c *Client) UploadFile(ctx context.Context, parentID, name string, r io.Rea
 			}
 			continue
 		}
+		status := 0
 		if err == nil {
-			// A refusal (not a conflict of offsets, not core failing) is the
-			// upload's answer; the upload is gone with it at its end.
-			if resp.StatusCode != http.StatusConflict && resp.StatusCode < 500 {
+			// A refusal is the upload's answer; the upload is gone with it at
+			// its end.
+			if !tusRetryable(resp.StatusCode) {
 				return nil, apiErrorOf(resp, http.MethodPatch, at)
 			}
+			status = resp.StatusCode
 			resp.Body.Close()
 		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if err := retry(http.MethodPatch, status, err); err != nil {
+			return nil, err
 		}
-		failed++
-		if failed > opts.retries() {
-			if err != nil {
-				return nil, fmt.Errorf("upload %s: %w", name, err)
+		// The next part goes from where core says the upload is, read again
+		// until core tells it.
+		for {
+			head, err := c.tus(ctx, http.MethodHead, at, nil, 0)
+			if err == nil && head.StatusCode == http.StatusOK {
+				head.Body.Close()
+				if offset, err = strconv.ParseInt(head.Header.Get("Upload-Offset"), 10, 64); err != nil {
+					return nil, fmt.Errorf("upload %s: Upload-Offset %q", name, head.Header.Get("Upload-Offset"))
+				}
+				break
 			}
-			return nil, fmt.Errorf("upload %s: core answered %d %d times", name, resp.StatusCode, failed)
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(time.Duration(failed) * 500 * time.Millisecond):
-		}
-		head, err := c.tus(ctx, http.MethodHead, at, nil, 0)
-		if err != nil {
-			continue
-		}
-		head.Body.Close()
-		if head.StatusCode != http.StatusOK {
-			return nil, &APIError{Method: http.MethodHead, Path: at, StatusCode: head.StatusCode, Body: "the upload is gone; start it again"}
-		}
-		if offset, err = strconv.ParseInt(head.Header.Get("Upload-Offset"), 10, 64); err != nil {
-			return nil, fmt.Errorf("upload %s: Upload-Offset %q", name, head.Header.Get("Upload-Offset"))
+			status = 0
+			if err == nil {
+				if head.StatusCode == http.StatusNotFound || head.StatusCode == http.StatusGone {
+					head.Body.Close()
+					return nil, &APIError{Method: http.MethodHead, Path: at, StatusCode: head.StatusCode, Body: "the upload is gone; start it again"}
+				}
+				if !tusRetryable(head.StatusCode) {
+					return nil, apiErrorOf(head, http.MethodHead, at)
+				}
+				status = head.StatusCode
+				head.Body.Close()
+			}
+			if err := retry(http.MethodHead, status, err); err != nil {
+				return nil, err
+			}
 		}
 	}
+}
+
+// tusRetryable is whether an upload's request answered status is tried
+// again: 409, a wrong offset or the upload still held by an earlier request
+// that has not let go (a dropped PATCH), or core failing.
+func tusRetryable(status int) bool {
+	return status == http.StatusConflict || status >= 500
 }
 
 func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
