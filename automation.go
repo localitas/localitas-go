@@ -41,6 +41,11 @@ type AutomationRun struct {
 	EventData json.RawMessage `json:"event_data,omitempty"`
 	// Steps are every try of every task, as GetRun reads them.
 	Steps []AutomationTask `json:"steps,omitempty"`
+	// VersionID is the automation's version the run runs for its whole life
+	// (Version its number, as GetRun reads it); empty for a run made before
+	// versions, which runs the latest.
+	VersionID string `json:"version_id,omitempty"`
+	Version   int    `json:"version,omitempty"`
 }
 
 type Automation struct {
@@ -65,6 +70,10 @@ type Automation struct {
 	// lists it: an inactive job keeps its runs and does not run until its
 	// app lists it again or an admin deletes it.
 	InactiveSince *time.Time `json:"inactive_since,omitempty"`
+	// Version is its current version (VersionID its ID): what a run created
+	// now runs (Versions).
+	Version   int    `json:"version,omitempty"`
+	VersionID string `json:"version_id,omitempty"`
 }
 
 func (a *AutomationClient) List(ctx context.Context) ([]Automation, error) {

@@ -1176,16 +1176,34 @@ func (c *Client) doWithHeader(ctx context.Context, method, path string, header h
 
 // sendWithHeader is send with header's fields set on the request.
 func (c *Client) sendWithHeader(ctx context.Context, method, path, contentType string, header http.Header, body io.Reader, out any) error {
+	respBody, err := c.sendRaw(ctx, method, path, contentType, header, body)
+	if err != nil {
+		return err
+	}
+	if out != nil && len(respBody) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(respBody))
+		dec.UseNumber()
+		if err := dec.Decode(out); err != nil {
+			return fmt.Errorf("decode %s %s: %w (body=%s)", method, path, err, string(respBody))
+		}
+	}
+	return nil
+}
+
+// sendRaw makes an authenticated call with a raw body of the given content
+// type and header's fields, and returns the response's body as sent. A 4xx
+// or 5xx answer is an *APIError.
+func (c *Client) sendRaw(ctx context.Context, method, path, contentType string, header http.Header, body io.Reader) ([]byte, error) {
 	if c == nil {
-		return fmt.Errorf("localitas client is nil: %s %s", method, path)
+		return nil, fmt.Errorf("localitas client is nil: %s %s", method, path)
 	}
 	target, err := c.urlFor(method, path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if token := c.bearer(ctx); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -1201,30 +1219,23 @@ func (c *Client) sendWithHeader(ctx context.Context, method, path, contentType s
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return fmt.Errorf("read %s %s: %w", method, path, err)
+		return nil, fmt.Errorf("read %s %s: %w", method, path, err)
 	}
 	if resp.StatusCode >= 400 {
-		return &APIError{
+		return nil, &APIError{
 			Method:     method,
 			Path:       path,
 			StatusCode: resp.StatusCode,
 			Body:       strings.TrimSpace(string(respBody)),
 		}
 	}
-	if out != nil && len(respBody) > 0 {
-		dec := json.NewDecoder(bytes.NewReader(respBody))
-		dec.UseNumber()
-		if err := dec.Decode(out); err != nil {
-			return fmt.Errorf("decode %s %s: %w (body=%s)", method, path, err, string(respBody))
-		}
-	}
-	return nil
+	return respBody, nil
 }
 
 // APIError is returned when the server responds with HTTP 4xx or 5xx.
