@@ -17,20 +17,29 @@ func fixtureRequest() CreateAutomationRequest {
 		TriggerType: "periodic",
 		IsEnabled:   true,
 		TriggerConfig: TriggerConfig{
-			Periodic:      &PeriodicTrigger{Schedule: "0 3 * * *", Timezone: "Europe/Paris", Catchup: CatchupAll, CatchupWindow: "48h"},
-			Retries:       1,
-			RetryDelay:    "5m",
-			MaxActiveRuns: 2,
-			SLA:           "2h",
+			Periodic:       &PeriodicTrigger{Schedule: "0 3 * * *", Timezone: "Europe/Paris", Catchup: CatchupAll, CatchupWindow: "48h"},
+			Retries:        1,
+			RetryDelay:     "5m",
+			MaxActiveRuns:  2,
+			SLA:            "2h",
+			MaxActiveTasks: 3,
+			DagrunTimeout:  "6h",
 		},
 		DAGConfig: DAGConfig{
 			DAGID:       "nightly-sync",
 			Name:        "nightly-sync",
 			Description: "Sync, wait for its follow-ups, report",
+			Params: map[string]Param{
+				"city": {Type: ParamString, Default: json.RawMessage(`"Paris"`), MaxLength: Count(40), Description: "where to sync"},
+				"days": {Type: ParamInteger, Default: json.RawMessage(`7`), Minimum: floatOf(1), Maximum: floatOf(30)},
+				"mode": {Type: ParamString, Default: json.RawMessage(`"full"`), Enum: []json.RawMessage{json.RawMessage(`"full"`), json.RawMessage(`"quick"`)}},
+			},
 			Nodes: []DAGNode{
 				HTTPNode("fetch", StrategyAnyNode, HTTPNodeSettings{
 					App: &AppCall{App: "weather", Path: "/api/sync", Protocol: AppProtocolHTTP}, Method: "POST", Deferrable: Bool(false),
-				}).WithTask(Task{Retries: Count(2), RetryDelay: "30s", Pool: "net", PoolSlots: 2, TriggerRule: RuleAllSuccess}),
+					Body: json.RawMessage(`{"city":"{{params.city}}","days":"{{params.days}}"}`),
+				}).WithTask(Task{Retries: Count(2), RetryDelay: "30s", Pool: "net", PoolSlots: 2, TriggerRule: RuleAllSuccess,
+					RetryExponentialBackoff: 2, MaxRetryDelay: "10m", ExecutionTimeout: "2m"}),
 				SensorNode("wait_event", StrategyAnyNode, EventSensor("invoice.paid").Within("1h")).
 					WithTask(Task{Dependencies: []string{"fetch"}, DependsOnPast: true, TriggerRule: RuleAllDone}),
 				SensorNode("wait_time", StrategyAnyNode, TimeSensor("15m")).WithTask(Task{Dependencies: []string{"fetch"}}),
@@ -44,6 +53,8 @@ func fixtureRequest() CreateAutomationRequest {
 		},
 	}
 }
+
+func floatOf(v float64) *float64 { return &v }
 
 // canonicalJSON is b with its object keys sorted and no spacing, so two
 // encodings of the same value compare equal as strings.
