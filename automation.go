@@ -214,8 +214,9 @@ type runWait struct {
 // again. It depends on nothing being published: a node that records the
 // run's end and dies before telling anyone still leaves the end committed.
 // A core that cannot answer yet (503, or its process not there) is waited
-// for (WaitReady) and asked again. A run that does not exist, or is not the
-// caller's, is core's answer as an *APIError.
+// for (WaitReady) and asked again; a ready node's 503 (its store cannot take
+// the call now) after its Retry-After, within the timeout. A run that does
+// not exist, or is not the caller's, is core's answer as an *APIError.
 func (a *AutomationClient) WaitForRun(ctx context.Context, runID string, opts ...WaitOpts) (*AutomationRun, error) {
 	timeout := time.Hour
 	if len(opts) > 0 && opts[0].Timeout > 0 {
@@ -241,7 +242,7 @@ func (a *AutomationClient) WaitForRun(ctx context.Context, runID string, opts ..
 		case ctx.Err() != nil:
 			return nil, fmt.Errorf("wait for run %s: %w", runID, ctx.Err())
 		case notReady(err):
-			if err := a.client.WaitReady(ctx, PhaseReady); err != nil {
+			if err := a.client.waitToAskAgain(ctx, err); err != nil {
 				return nil, fmt.Errorf("wait for run %s: %w", runID, err)
 			}
 		default:

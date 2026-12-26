@@ -22,18 +22,21 @@ type answer struct {
 // waitCore stands in for core's run wait and app changes long polls: each
 // question gets the next of its route's answers, in order, and the last
 // answer once they run out is held until the question is cancelled. Its
-// readiness endpoint answers ready. asks keeps every question's query.
+// readiness endpoint answers ready. asks keeps every question's query, at
+// when it came; a 503 says Retry-After retryAfter ("1" unless set).
 type waitCore struct {
 	*httptest.Server
-	mu      sync.Mutex
-	answers map[string][]answer
-	asks    map[string][]url.Values
-	heard   chan string
+	mu         sync.Mutex
+	answers    map[string][]answer
+	asks       map[string][]url.Values
+	at         map[string][]time.Time
+	retryAfter string
+	heard      chan string
 }
 
 func newWaitCore(t *testing.T, answers map[string][]answer) *waitCore {
 	t.Helper()
-	f := &waitCore{answers: answers, asks: map[string][]url.Values{}, heard: make(chan string, 64)}
+	f := &waitCore{answers: answers, asks: map[string][]url.Values{}, at: map[string][]time.Time{}, retryAfter: "1", heard: make(chan string, 64)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/system/ready", func(w http.ResponseWriter, r *http.Request) {
 		f.record("ready", r)
@@ -55,6 +58,7 @@ func (f *waitCore) record(route string, r *http.Request) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.asks[route] = append(f.asks[route], r.URL.Query())
+	f.at[route] = append(f.at[route], time.Now())
 	select {
 	case f.heard <- route:
 	default:
@@ -87,7 +91,9 @@ func (f *waitCore) serve(w http.ResponseWriter, r *http.Request, route string) {
 	a := answers[n-1]
 	w.Header().Set("Content-Type", "application/json")
 	if a.status == http.StatusServiceUnavailable {
-		w.Header().Set("Retry-After", "1")
+		f.mu.Lock()
+		w.Header().Set("Retry-After", f.retryAfter)
+		f.mu.Unlock()
 	}
 	w.WriteHeader(a.status)
 	json.NewEncoder(w).Encode(a.body)
@@ -97,6 +103,110 @@ func (f *waitCore) asked(route string) []url.Values {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]url.Values(nil), f.asks[route]...)
+}
+
+func (f *waitCore) askedAt(route string) []time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]time.Time(nil), f.at[route]...)
+}
+
+// unavailable is a ready node's 503: its store cannot take the call now.
+var unavailable = answer{http.StatusServiceUnavailable, map[string]string{"error": "Failed to read run: no leader for shard 106 yet"}}
+
+// A ready node that answers 503 (its store cannot take the call now: no
+// leader, a shard moving) is asked again after the Retry-After it gives,
+// not at once: its readiness answers ready at once, so WaitForRun used to
+// ask again, and be refused again, as fast as the node answered.
+func TestWaitForRun_AReadyNodes503IsAskedAgainAfterItsRetryAfter(t *testing.T) {
+	core := newWaitCore(t, map[string][]answer{"wait:run_1": {unavailable, unavailable, waitAnswer(true, "completed")}})
+	run, err := New(core.URL).Automation().WaitForRun(context.Background(), "run_1", WaitOpts{Timeout: 30 * time.Second})
+	if err != nil || run.Status != "completed" {
+		t.Fatalf("WaitForRun: %+v %v, want the run completed", run, err)
+	}
+	at := core.askedAt("wait:run_1")
+	if len(at) != 3 {
+		t.Fatalf("asked core's wait %d times, want 3", len(at))
+	}
+	for i := 1; i < len(at); i++ {
+		if gap := at[i].Sub(at[i-1]); gap < time.Second {
+			t.Fatalf("asked again %v after a 503 saying Retry-After: 1", gap)
+		}
+	}
+}
+
+// A Retry-After longer than what is left of the timeout ends the wait at
+// the timeout, not after the Retry-After, without asking again.
+func TestWaitForRun_ARetryAfterPastTheTimeoutEndsTheWaitAtTheTimeout(t *testing.T) {
+	core := newWaitCore(t, map[string][]answer{"wait:run_1": {unavailable, waitAnswer(true, "completed")}})
+	core.retryAfter = "30"
+	start := time.Now()
+	_, err := New(core.URL).Automation().WaitForRun(context.Background(), "run_1", WaitOpts{Timeout: 1500 * time.Millisecond})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitForRun: %v, want the deadline", err)
+	}
+	if took := time.Since(start); took < time.Second || took > 10*time.Second {
+		t.Fatalf("WaitForRun gave up after %v, want its 1.5 s timeout", took)
+	}
+	if n := len(core.asked("wait:run_1")); n != 1 {
+		t.Fatalf("asked core's wait %d times, want once: the Retry-After outlasts the timeout", n)
+	}
+}
+
+// The app changes watch asks a ready node that answered 503 again after its
+// Retry-After.
+func TestWatchAppChanges_AReadyNodes503IsAskedAgainAfterItsRetryAfter(t *testing.T) {
+	core := newWaitCore(t, map[string][]answer{"changes": {
+		changesAnswer(5, appVersion{"alpha", 3}),
+		unavailable,
+		changesAnswer(7, appVersion{"alpha", 3}, appVersion{"beta", 7}),
+	}})
+	got := make(chan AppChange, 8)
+	w, err := New(core.URL).WatchAppChanges(context.Background(), func(c AppChange) { got <- c })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	select {
+	case c := <-got:
+		if c != (AppChange{"beta", "registered"}) {
+			t.Fatalf("change %+v, want beta registered", c)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("never heard beta registered")
+	}
+	at := core.askedAt("changes")
+	if len(at) < 3 {
+		t.Fatalf("asked %d times, want the version, the 503 and the change", len(at))
+	}
+	if gap := at[2].Sub(at[1]); gap < time.Second {
+		t.Fatalf("asked again %v after a 503 saying Retry-After: 1", gap)
+	}
+}
+
+// Retry-After is read as seconds or as an HTTP date; a date past, a
+// negative number, or anything else is no wait.
+func TestRetryAfter_ReadsSecondsOrADate(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		header string
+		want   time.Duration
+	}{
+		{"", 0},
+		{"3", 3 * time.Second},
+		{" 120 ", 2 * time.Minute},
+		{"0", 0},
+		{"-5", 0},
+		{"soon", 0},
+		{"1.5", 0},
+		{now.Add(7 * time.Second).Format(http.TimeFormat), 7 * time.Second},
+		{now.Add(-time.Minute).Format(http.TimeFormat), 0},
+		{now.Add(90 * time.Second).Format(time.RFC850), 90 * time.Second},
+	} {
+		if got := retryAfter(c.header, now); got != c.want {
+			t.Errorf("Retry-After %q: %v, want %v", c.header, got, c.want)
+		}
+	}
 }
 
 func waitAnswer(finished bool, status string) answer {

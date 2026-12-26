@@ -1215,6 +1215,7 @@ func (c *Client) sendWithHeader(ctx context.Context, method, path, contentType s
 			Path:       path,
 			StatusCode: resp.StatusCode,
 			Body:       strings.TrimSpace(string(respBody)),
+			RetryAfter: retryAfter(resp.Header.Get("Retry-After"), time.Now()),
 		}
 	}
 	if out != nil && len(respBody) > 0 {
@@ -1233,6 +1234,26 @@ type APIError struct {
 	Path       string
 	StatusCode int
 	Body       string
+	// RetryAfter is how long core said to wait before asking again (its
+	// Retry-After header, in seconds or as a date), 0 when it said nothing.
+	RetryAfter time.Duration
+}
+
+// retryAfter reads a Retry-After header (RFC 9110 10.2.3): delay-seconds,
+// or an HTTP date, as the time until it from now; 0 for none, a date past,
+// or a value that is neither.
+func retryAfter(header string, now time.Time) time.Duration {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return 0
+	}
+	if s, err := strconv.Atoi(header); err == nil {
+		return time.Duration(max(s, 0)) * time.Second
+	}
+	if at, err := http.ParseTime(header); err == nil {
+		return max(at.Sub(now), 0)
+	}
+	return 0
 }
 
 // Error returns a human-readable error string including the HTTP method, path,

@@ -21,7 +21,11 @@ type fakeCore struct {
 	ready      chan struct{}
 	asks       []url.Values
 	posts      int
+	postAt     []time.Time
 	postStatus []int
+	// staysReady: a 503 of postStatus is a ready node's (its store could
+	// not take the registration now), not a restart's.
+	staysReady bool
 	events     chan string
 	removed    chan string
 }
@@ -94,6 +98,7 @@ func (f *fakeCore) handleReady(w http.ResponseWriter, r *http.Request) {
 func (f *fakeCore) handleRegister(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.posts++
+	f.postAt = append(f.postAt, time.Now())
 	status := http.StatusCreated
 	if f.posts <= len(f.postStatus) {
 		status = f.postStatus[f.posts-1]
@@ -103,7 +108,7 @@ func (f *fakeCore) handleRegister(w http.ResponseWriter, r *http.Request) {
 	default:
 		status = http.StatusServiceUnavailable
 	}
-	if status == http.StatusServiceUnavailable {
+	if status == http.StatusServiceUnavailable && !f.staysReady {
 		select {
 		case <-f.ready:
 			f.ready = make(chan struct{})
@@ -228,6 +233,33 @@ func TestAnnounce_NotReadyRegistrationWaitsAgainThenRegistersOnce(t *testing.T) 
 	}
 	if n, asks := core.postCount(), len(core.readyAsks()); n != 2 || asks != 2 {
 		t.Fatalf("%d registrations and %d readiness polls, want 2 and 2", n, asks)
+	}
+}
+
+// A ready node that answers the registration 503 (its store could not take
+// it now) is asked again after the Retry-After it gives: its readiness
+// answers ready at once, so the app used to register again at once, and
+// be refused again as fast as the node answered.
+func TestAnnounce_AReadyNodes503IsAskedAgainAfterItsRetryAfter(t *testing.T) {
+	core := newFakeCore(t)
+	core.postStatus = []int{http.StatusServiceUnavailable, http.StatusServiceUnavailable}
+	core.staysReady = true
+	core.becomeReady()
+	a := announceTo(t, core.URL)
+	waitDone(t, a)
+	if a.Name() != "app" {
+		t.Fatalf("registered as %q, want app", a.Name())
+	}
+	core.mu.Lock()
+	at := append([]time.Time(nil), core.postAt...)
+	core.mu.Unlock()
+	if len(at) != 3 {
+		t.Fatalf("%d registrations, want 3: two refused, then taken", len(at))
+	}
+	for i := 1; i < len(at); i++ {
+		if gap := at[i].Sub(at[i-1]); gap < time.Second {
+			t.Fatalf("registered again %v after a 503 saying Retry-After: 1", gap)
+		}
 	}
 }
 

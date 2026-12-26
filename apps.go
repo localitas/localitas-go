@@ -193,7 +193,7 @@ func (c *Client) WatchAppChanges(ctx context.Context, onChange func(AppChange)) 
 					onChange(change)
 				}
 			case notReady(err):
-				if c.WaitReady(watchCtx, PhaseReady) != nil {
+				if c.waitToAskAgain(watchCtx, err) != nil {
 					return
 				}
 			default:
