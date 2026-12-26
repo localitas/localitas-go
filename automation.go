@@ -36,6 +36,9 @@ type AutomationRun struct {
 	// is its next); LogicalTime is the slot or moment it stands for.
 	TryNumber   int        `json:"try_number,omitempty"`
 	LogicalTime *time.Time `json:"logical_time,omitempty"`
+	// EventData is the data of the event that started the run, or, for any
+	// other run, its params resolved (the defaults with its conf over them).
+	EventData json.RawMessage `json:"event_data,omitempty"`
 	// Steps are every try of every task, as GetRun reads them.
 	Steps []AutomationTask `json:"steps,omitempty"`
 	// VersionID is the automation's version the run runs for its whole life
@@ -97,10 +100,43 @@ func (a *AutomationClient) Create(ctx context.Context, req CreateAutomationReque
 }
 
 // Trigger runs the automation automationID names now: its ID, or, for a
-// job an app declared, the key it was declared under.
+// job an app declared, the key it was declared under. Its params take
+// their defaults.
 func (a *AutomationClient) Trigger(ctx context.Context, automationID string) (*AutomationRun, error) {
+	return a.TriggerWithOptions(ctx, automationID, TriggerOptions{})
+}
+
+// TriggerOptions are what a run asked for by hand is given. Conf sets some
+// of the automation's params (a JSON object: a struct of yours, or
+// json.RawMessage); core checks it against them and refuses it (a 400
+// *APIError naming what is wrong) or stores the params with their defaults
+// under it, as the run's EventData. IdempotencyKey names the run: the same
+// trigger sent again makes no second run and returns the run the key made;
+// the key with another conf is a 409 *APIError. TriggerInfo says why.
+type TriggerOptions struct {
+	Conf           any
+	IdempotencyKey string
+	TriggerInfo    string
+}
+
+// triggerRequest is a trigger's body.
+type triggerRequest struct {
+	TriggerInfo string `json:"trigger_info,omitempty"`
+	Conf        any    `json:"conf,omitempty"`
+}
+
+// TriggerWithOptions runs the automation automationID names now with opts.
+func (a *AutomationClient) TriggerWithOptions(ctx context.Context, automationID string, opts TriggerOptions) (*AutomationRun, error) {
+	var header http.Header
+	if opts.IdempotencyKey != "" {
+		header = http.Header{IdempotencyKeyHeader: {opts.IdempotencyKey}}
+	}
+	var body any
+	if opts.Conf != nil || opts.TriggerInfo != "" {
+		body = triggerRequest{TriggerInfo: opts.TriggerInfo, Conf: opts.Conf}
+	}
 	var run AutomationRun
-	err := a.client.do(ctx, "POST", fmt.Sprintf("/apps/automation/api/automations/%s/trigger", url.PathEscape(automationID)), nil, &run)
+	err := a.client.doWithHeader(ctx, "POST", fmt.Sprintf("/apps/automation/api/automations/%s/trigger", url.PathEscape(automationID)), header, body, &run)
 	if err != nil {
 		return nil, err
 	}

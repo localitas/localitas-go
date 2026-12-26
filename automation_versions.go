@@ -105,7 +105,7 @@ func (a *AutomationClient) Export(ctx context.Context, automationID string, vers
 	}
 	ctx, cancel := bounded(ctx)
 	defer cancel()
-	return a.client.sendRaw(ctx, "GET", path, "", nil)
+	return a.client.sendRaw(ctx, "GET", path, "", nil, nil)
 }
 
 // Import creates the caller's automation from a YAML document as Export

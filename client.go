@@ -1151,22 +1151,32 @@ func bounded(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any, out any) error {
-	ctx, cancel := bounded(ctx)
-	defer cancel()
-	if body == nil {
-		return c.send(ctx, method, path, "", nil, out)
-	}
-	b, err := json.Marshal(body)
-	if err != nil {
-		return err
-	}
-	return c.send(ctx, method, path, "application/json", bytes.NewReader(b), out)
+	return c.doWithHeader(ctx, method, path, nil, body, out)
 }
 
 // send makes an authenticated call with a raw body of the given content type
 // and decodes a JSON response into out. A 4xx or 5xx answer is an *APIError.
 func (c *Client) send(ctx context.Context, method, path, contentType string, body io.Reader, out any) error {
-	respBody, err := c.sendRaw(ctx, method, path, contentType, body)
+	return c.sendWithHeader(ctx, method, path, contentType, nil, body, out)
+}
+
+// doWithHeader is do with header's fields set on the request.
+func (c *Client) doWithHeader(ctx context.Context, method, path string, header http.Header, body any, out any) error {
+	ctx, cancel := bounded(ctx)
+	defer cancel()
+	if body == nil {
+		return c.sendWithHeader(ctx, method, path, "", header, nil, out)
+	}
+	b, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	return c.sendWithHeader(ctx, method, path, "application/json", header, bytes.NewReader(b), out)
+}
+
+// sendWithHeader is send with header's fields set on the request.
+func (c *Client) sendWithHeader(ctx context.Context, method, path, contentType string, header http.Header, body io.Reader, out any) error {
+	respBody, err := c.sendRaw(ctx, method, path, contentType, header, body)
 	if err != nil {
 		return err
 	}
@@ -1181,9 +1191,9 @@ func (c *Client) send(ctx context.Context, method, path, contentType string, bod
 }
 
 // sendRaw makes an authenticated call with a raw body of the given content
-// type and returns the response's body as sent. A 4xx or 5xx answer is an
-// *APIError.
-func (c *Client) sendRaw(ctx context.Context, method, path, contentType string, body io.Reader) ([]byte, error) {
+// type and header's fields, and returns the response's body as sent. A 4xx
+// or 5xx answer is an *APIError.
+func (c *Client) sendRaw(ctx context.Context, method, path, contentType string, header http.Header, body io.Reader) ([]byte, error) {
 	if c == nil {
 		return nil, fmt.Errorf("localitas client is nil: %s %s", method, path)
 	}
@@ -1200,6 +1210,11 @@ func (c *Client) sendRaw(ctx context.Context, method, path, contentType string, 
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+	for k, v := range header {
+		for _, s := range v {
+			req.Header.Add(k, s)
+		}
 	}
 
 	resp, err := c.http.Do(req)
