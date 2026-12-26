@@ -127,3 +127,56 @@ func TestQuota_SetReadAndRefusedPastIt(t *testing.T) {
 		t.Fatalf("SetUserQuota(nil) = %+v, %v; want the default", back, err)
 	}
 }
+
+// flakyReader is a file that fails one read past failAt, as a dropped
+// connection fails a part mid-way.
+type flakyReader struct {
+	b      []byte
+	failAt int64
+	failed bool
+}
+
+func (f *flakyReader) ReadAt(p []byte, off int64) (int, error) {
+	if !f.failed && off+int64(len(p)) > f.failAt {
+		f.failed = true
+		n := copy(p, f.b[off:f.failAt])
+		return n, errors.New("the connection dropped")
+	}
+	if off >= int64(len(f.b)) {
+		return 0, io.EOF
+	}
+	n := copy(p, f.b[off:])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// A 20 MB upload through node 1 whose second part fails mid-way goes on
+// from where core says it is and lands whole, read back through node 2; a
+// taken name is a 409 unless renamed.
+func TestUploadFile_GoesOnAfterAPartFails(t *testing.T) {
+	ctx := context.Background()
+	c := New(integNodeURL(t, 1)).WithToken(integToken)
+	content := []byte(strings.Repeat("resumable upload bytes ", 20<<20/23))
+	name := fmt.Sprintf("sdk-go-upload-%d.bin", time.Now().UnixNano())
+	r := &flakyReader{b: content, failAt: 12 << 20}
+	n, err := c.UploadFile(ctx, "root", name, r, int64(len(content)), UploadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.failed || n.Name != name || n.Size != int64(len(content)) {
+		t.Fatalf("the upload: failed once %v, node %+v", r.failed, n)
+	}
+	if got := nodeContent(t, integNodeURL(t, 2), integToken, n.ID); got != string(content) {
+		t.Fatalf("read through node 2: %d bytes, want %d", len(got), len(content))
+	}
+	var apiErr *APIError
+	if _, err := c.UploadFile(ctx, "root", name, strings.NewReader("again"), 5, UploadOptions{}); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict {
+		t.Fatalf("an upload onto a taken name: %v, want 409", err)
+	}
+	renamed, err := c.UploadFile(ctx, "root", name, strings.NewReader("again"), 5, UploadOptions{Conflict: "rename"})
+	if err != nil || renamed.ID == n.ID || renamed.Name == name {
+		t.Fatalf("a renamed upload: %+v %v", renamed, err)
+	}
+}

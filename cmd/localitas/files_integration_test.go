@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -88,5 +90,46 @@ func TestFilesCommand_CopyAndQuota(t *testing.T) {
 	}
 	if err := filesCommand(ctx, c, []string{"copy", src.ID}, &out); !errors.Is(err, errFilesUsage) {
 		t.Fatalf("copy with one argument = %v, want usage", err)
+	}
+}
+
+// files upload uploads a file through node 2, read back through node 1; a
+// taken name fails unless --rename, which names it apart.
+func TestFilesCommand_Upload(t *testing.T) {
+	ctx := context.Background()
+	c := client.New(integNodeURL(t, 2)).WithToken(integToken)
+	name := fmt.Sprintf("cli-upload-%d.txt", time.Now().UnixNano())
+	file := filepath.Join(t.TempDir(), "local.txt")
+	if err := os.WriteFile(file, []byte("uploaded by the cli"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := filesCommand(ctx, c, []string{"upload", file, "root", name}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out.String(), "Uploaded ") || !strings.Contains(out.String(), "("+name+", 19 bytes)") {
+		t.Fatalf("upload printed %q", out.String())
+	}
+	id := strings.Fields(strings.TrimPrefix(out.String(), "Uploaded "))[0]
+	req, _ := http.NewRequest("GET", integNodeURL(t, 1)+"/apps/filesystem/api/nodes/"+id+"/content", nil)
+	req.Header.Set("Authorization", "Bearer "+integToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(b) != "uploaded by the cli" {
+		t.Fatalf("read through node 1: %d %q", resp.StatusCode, b)
+	}
+	if err := filesCommand(ctx, c, []string{"upload", file, "root", name}, &out); err == nil {
+		t.Fatal("an upload onto a taken name succeeded")
+	}
+	out.Reset()
+	if err := filesCommand(ctx, c, []string{"upload", file, "root", name, "--rename"}, &out); err != nil || strings.Contains(out.String(), "("+name+",") {
+		t.Fatalf("upload --rename printed %q, %v", out.String(), err)
+	}
+	if err := filesCommand(ctx, c, []string{"upload", file}, &out); !errors.Is(err, errFilesUsage) {
+		t.Fatalf("upload with one argument = %v, want usage", err)
 	}
 }
