@@ -32,6 +32,12 @@ type AutomationRun struct {
 	// run's end on, once and best-effort: its owner's own channel, which
 	// only they read. WaitForRun does not depend on the hint.
 	CompletionChannel string `json:"completion_channel,omitempty"`
+	// TryNumber counts the run's tries (a rerun or a clear of a finished run
+	// is its next); LogicalTime is the slot or moment it stands for.
+	TryNumber   int        `json:"try_number,omitempty"`
+	LogicalTime *time.Time `json:"logical_time,omitempty"`
+	// Steps are every try of every task, as GetRun reads them.
+	Steps []AutomationTask `json:"steps,omitempty"`
 }
 
 type Automation struct {
