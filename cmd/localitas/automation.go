@@ -28,11 +28,13 @@ Subcommands:
   cancel <run> [--reason TEXT]       Mark a run still going failed: its running task stops, the rest is skipped
   mark <run> failed|success [--reason TEXT]
                                      End a run still going in that state
-  mark <run> <task> success|failed|skipped [--downstream] [--upstream] [--reason TEXT]
-                                     Mark a task (and the tasks after or before it); the run goes on from it
-  clear <run> [TASK...] [--downstream] [--upstream] [--only-failed] [--past] [--future] [--latest] [--reason TEXT]
+  mark <run> <task> success|failed|skipped [--map-index N] [--downstream] [--upstream] [--reason TEXT]
+                                     Mark a task (and the tasks after or before it); the run goes on from it;
+                                     --map-index marks one instance of a mapped task, else every instance
+  clear <run> [TASK...] [--map-index N] [--downstream] [--upstream] [--only-failed] [--past] [--future] [--latest] [--reason TEXT]
                                      Run tasks again (every task when none is named), with their retries;
-                                     the run keeps its version, or with --latest runs the automation's current one
+                                     the run keeps its version, or with --latest runs the automation's current one;
+                                     --map-index clears one instance of the one mapped task named
   rerun <run> [--from start|failed]  Run a finished run again as its next try
   versions <automation>              The automation's versions, newest first
   versions <automation> <N>          Version N's code, as YAML
@@ -49,6 +51,8 @@ type controlFlags struct {
 	reason, from, out, conf, key                         string
 	limit, version                                       int
 	downstream, upstream, onlyFailed, past, futr, latest bool
+	// mapIndex is --map-index, a mapped task's instance; nil when not given.
+	mapIndex *int
 }
 
 func parseControlFlags(args []string) (controlFlags, error) {
@@ -87,6 +91,15 @@ func parseControlFlags(args []string) (controlFlags, error) {
 				if f.version, err = strconv.Atoi(v); err != nil || f.version < 1 {
 					err = fmt.Errorf("--version must be a version number, not %q", v)
 				}
+			}
+		case "--map-index":
+			var v string
+			if v, err = value(); err == nil {
+				var i int
+				if i, err = strconv.Atoi(v); err != nil || i < 0 {
+					err = fmt.Errorf("--map-index must be an instance's index from 0, not %q", v)
+				}
+				f.mapIndex = &i
 			}
 		case "--out":
 			f.out, err = value()
@@ -179,14 +192,18 @@ func automationCommand(ctx context.Context, c *client.Client, args []string, out
 		fmt.Fprintf(out, "Run %s is %s.\n", run.ID, run.Status)
 		return nil
 	case args[0] == "mark" && len(f.args) == 3:
-		run, err := a.SetTaskState(ctx, f.args[0], f.args[1], client.TaskState{State: f.args[2], Downstream: f.downstream, Upstream: f.upstream, Reason: f.reason})
+		run, err := a.SetTaskState(ctx, f.args[0], f.args[1], client.TaskState{State: f.args[2], MapIndex: f.mapIndex, Downstream: f.downstream, Upstream: f.upstream, Reason: f.reason})
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "Task %s marked %s; run %s is %s (try %d).\n", f.args[1], f.args[2], run.ID, run.Status, run.TryNumber)
+		task := f.args[1]
+		if f.mapIndex != nil {
+			task = fmt.Sprintf("%s[%d]", task, *f.mapIndex)
+		}
+		fmt.Fprintf(out, "Task %s marked %s; run %s is %s (try %d).\n", task, f.args[2], run.ID, run.Status, run.TryNumber)
 		return nil
 	case args[0] == "clear" && len(f.args) >= 1:
-		res, err := a.Clear(ctx, f.args[0], client.ClearTasks{Tasks: f.args[1:], Downstream: f.downstream, Upstream: f.upstream, OnlyFailed: f.onlyFailed,
+		res, err := a.Clear(ctx, f.args[0], client.ClearTasks{Tasks: f.args[1:], MapIndex: f.mapIndex, Downstream: f.downstream, Upstream: f.upstream, OnlyFailed: f.onlyFailed,
 			Past: f.past, Future: f.futr, Reason: f.reason, RunOnLatest: f.latest})
 		if err != nil {
 			return err
@@ -332,15 +349,16 @@ func printRun(out io.Writer, r *client.AutomationRun) {
 	if r.Version > 0 {
 		fmt.Fprintf(out, "  runs version %d\n", r.Version)
 	}
+	// Each task's newest try, a mapped task's instances each as node[index].
 	latest := map[string]client.AutomationTask{}
 	var order []string
 	for _, s := range r.Steps {
-		l, ok := latest[s.NodeID]
+		l, ok := latest[s.Key()]
 		if !ok {
-			order = append(order, s.NodeID)
+			order = append(order, s.Key())
 		}
 		if !ok || s.TryNumber > l.TryNumber {
-			latest[s.NodeID] = s
+			latest[s.Key()] = s
 		}
 	}
 	for _, id := range order {
