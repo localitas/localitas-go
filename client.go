@@ -1166,6 +1166,11 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 // send makes an authenticated call with a raw body of the given content type
 // and decodes a JSON response into out. A 4xx or 5xx answer is an *APIError.
 func (c *Client) send(ctx context.Context, method, path, contentType string, body io.Reader, out any) error {
+	return c.sendWith(ctx, method, path, contentType, body, out, nil)
+}
+
+// sendWith is send with headers set on the request (name, value pairs).
+func (c *Client) sendWith(ctx context.Context, method, path, contentType string, body io.Reader, out any, headers []string) error {
 	if c == nil {
 		return fmt.Errorf("localitas client is nil: %s %s", method, path)
 	}
@@ -1182,6 +1187,9 @@ func (c *Client) send(ctx context.Context, method, path, contentType string, bod
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
 	}
 
 	resp, err := c.http.Do(req)

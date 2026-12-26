@@ -58,18 +58,20 @@ const (
 // as JSON metadata: build one with HTTPNode or SensorNode) and the task
 // settings of WithTask. Core refuses a metadata key the type does not have.
 type DAGNode struct {
-	NodeID            string          `json:"node_id"`
-	NodeType          string          `json:"node_type"`
-	ExecutionStrategy string          `json:"execution_strategy"`
-	Dependencies      []string        `json:"dependencies,omitempty"`
-	Retries           *int            `json:"retries,omitempty"`
-	RetryDelay        string          `json:"retry_delay,omitempty"`
-	Pool              string          `json:"pool,omitempty"`
-	PoolSlots         int             `json:"pool_slots,omitempty"`
-	PriorityWeight    *int            `json:"priority_weight,omitempty"`
-	DependsOnPast     bool            `json:"depends_on_past,omitempty"`
-	TriggerRule       string          `json:"trigger_rule,omitempty"`
-	Metadata          json.RawMessage `json:"metadata,omitempty"`
+	NodeID            string   `json:"node_id"`
+	NodeType          string   `json:"node_type"`
+	ExecutionStrategy string   `json:"execution_strategy"`
+	Dependencies      []string `json:"dependencies,omitempty"`
+	Retries           *int     `json:"retries,omitempty"`
+	RetryDelay        string   `json:"retry_delay,omitempty"`
+	Pool              string   `json:"pool,omitempty"`
+	PoolSlots         int      `json:"pool_slots,omitempty"`
+	PriorityWeight    *int     `json:"priority_weight,omitempty"`
+	DependsOnPast     bool     `json:"depends_on_past,omitempty"`
+	TriggerRule       string   `json:"trigger_rule,omitempty"`
+	// Outlets are the assets (by ID) the task updates when it succeeds.
+	Outlets  []string        `json:"outlets,omitempty"`
+	Metadata json.RawMessage `json:"metadata,omitempty"`
 }
 
 // Task is a node's settings as an automation task, Airflow's: the tasks it
@@ -339,12 +341,15 @@ type EventTrigger struct {
 // MaxActiveRuns (0: no bound) and SLA, how long after its logical time a
 // run may take before its owner is told it missed it.
 type TriggerConfig struct {
-	Periodic      *PeriodicTrigger `json:"periodic,omitempty"`
-	Event         *EventTrigger    `json:"event,omitempty"`
-	Retries       int              `json:"retries,omitempty"`
-	RetryDelay    string           `json:"retry_delay,omitempty"`
-	MaxActiveRuns int              `json:"max_active_runs,omitempty"`
-	SLA           string           `json:"sla,omitempty"`
+	Periodic *PeriodicTrigger `json:"periodic,omitempty"`
+	Event    *EventTrigger    `json:"event,omitempty"`
+	// Asset is trigger_type asset's condition: the assets whose updates
+	// run the automation.
+	Asset         *AssetTrigger `json:"asset,omitempty"`
+	Retries       int           `json:"retries,omitempty"`
+	RetryDelay    string        `json:"retry_delay,omitempty"`
+	MaxActiveRuns int           `json:"max_active_runs,omitempty"`
+	SLA           string        `json:"sla,omitempty"`
 }
 
 type CreateAutomationRequest struct {

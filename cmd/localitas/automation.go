@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +29,12 @@ Subcommands:
   clear <run> [TASK...] [--downstream] [--upstream] [--only-failed] [--past] [--future] [--reason TEXT]
                                      Run tasks again (every task when none is named), with their retries
   rerun <run> [--from start|failed]  Run a finished run again as its next try
+  assets ls                          Your assets
+  assets create <name> [--uri URI] [--kind data|file|folder] [--ref ID]
+                                     Make an asset (a file or folder asset names its managed file or folder by ID)
+  assets emit <asset> [--data JSON] [--key KEY]
+                                     Record an update of an asset (KEY: its Idempotency-Key)
+  assets events <asset> [--limit N]  An asset's newest events
 `
 
 // controlFlags are the flags the automation subcommands take, and the
@@ -34,6 +42,7 @@ Subcommands:
 type controlFlags struct {
 	args                                         []string
 	reason, from                                 string
+	uri, kind, ref, data, key                    string
 	limit                                        int
 	downstream, upstream, onlyFailed, past, futr bool
 }
@@ -55,6 +64,16 @@ func parseControlFlags(args []string) (controlFlags, error) {
 			f.reason, err = value()
 		case "--from":
 			f.from, err = value()
+		case "--uri":
+			f.uri, err = value()
+		case "--kind":
+			f.kind, err = value()
+		case "--ref":
+			f.ref, err = value()
+		case "--data":
+			f.data, err = value()
+		case "--key":
+			f.key, err = value()
 		case "--limit":
 			var v string
 			if v, err = value(); err == nil {
@@ -90,6 +109,9 @@ func parseControlFlags(args []string) (controlFlags, error) {
 func automationCommand(ctx context.Context, c *client.Client, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errAutomationUsage
+	}
+	if args[0] == "assets" {
+		return assetsCommand(ctx, c, args[1:], out)
 	}
 	f, err := parseControlFlags(args[1:])
 	if err != nil {
@@ -168,6 +190,84 @@ func automationCommand(ctx context.Context, c *client.Client, args []string, out
 			return err
 		}
 		fmt.Fprintf(out, "Run %s is running again (try %d).\n", run.ID, run.TryNumber)
+		return nil
+	}
+	return errAutomationUsage
+}
+
+// assetsCommand lists, makes and updates the caller's assets.
+func assetsCommand(ctx context.Context, c *client.Client, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errAutomationUsage
+	}
+	f, err := parseControlFlags(args[1:])
+	if err != nil {
+		return err
+	}
+	a := c.Automation()
+	switch {
+	case args[0] == "ls" && len(f.args) == 0:
+		assets, err := a.ListAssets(ctx)
+		if err != nil {
+			return err
+		}
+		if len(assets) == 0 {
+			fmt.Fprintln(out, "No assets.")
+		}
+		for _, s := range assets {
+			fmt.Fprintf(out, "%s  %-6s  %s", s.ID, s.Kind, s.Name)
+			if s.RefID != "" {
+				fmt.Fprintf(out, "  %s", s.RefID)
+			}
+			if s.URI != "" {
+				fmt.Fprintf(out, "  %s", s.URI)
+			}
+			fmt.Fprintln(out)
+		}
+		return nil
+	case args[0] == "create" && len(f.args) == 1:
+		s, err := a.CreateAsset(ctx, client.NewAsset{Name: f.args[0], URI: f.uri, Kind: f.kind, RefID: f.ref})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Asset %s created: %s\n", s.Name, s.ID)
+		return nil
+	case args[0] == "emit" && len(f.args) == 1:
+		var data any
+		if f.data != "" {
+			if !json.Valid([]byte(f.data)) {
+				return fmt.Errorf("--data is not JSON: %s", f.data)
+			}
+			data = json.RawMessage(f.data)
+		}
+		e, err := a.EmitAssetEvent(ctx, f.args[0], data, f.key)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Event %d of asset %s recorded.\n", e.ID, e.AssetID)
+		return nil
+	case args[0] == "events" && len(f.args) == 1:
+		events, err := a.ListAssetEvents(ctx, f.args[0], 0, f.limit)
+		if err != nil {
+			return err
+		}
+		if len(events) == 0 {
+			fmt.Fprintln(out, "No events.")
+		}
+		for _, e := range events {
+			fmt.Fprintf(out, "%d  %s", e.ID, e.CreatedAt.UTC().Format(time.RFC3339))
+			switch {
+			case e.RunID != "":
+				fmt.Fprintf(out, "  run %s task %s try %d", e.RunID, e.TaskID, e.TryNumber)
+			case e.IdempotencyKey != "":
+				fmt.Fprintf(out, "  %s", e.IdempotencyKey)
+			}
+			var data bytes.Buffer
+			if json.Compact(&data, e.Data) != nil {
+				data.Write(e.Data)
+			}
+			fmt.Fprintf(out, "  %s\n", data.Bytes())
+		}
 		return nil
 	}
 	return errAutomationUsage
