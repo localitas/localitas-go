@@ -23,7 +23,9 @@ const (
 )
 
 // unreachableError is a core the command could not find or reach: no
-// CORE_URL or core.env, or no answer at its address. Exit 4.
+// CORE_URL or core.env, or no answer at its address. Exit 4, as a core
+// that answers 503, which could not serve the call now (its copy of the
+// catalog not confirmed current, say): the same command may succeed.
 type unreachableError struct{ err error }
 
 func (e unreachableError) Error() string { return e.err.Error() }
@@ -41,8 +43,9 @@ type notFoundError struct{ msg string }
 func (e notFoundError) Error() string { return e.msg }
 
 // exitCode is the exit code err ends `localitas sql` with: core refusing the
-// caller the database (401, 403, 404) is 3, a usage error 2, core not found
-// or not answering 4, any other failure (the SQL, or core failing it) 1.
+// caller the database (401, 403, 404) is 3, a usage error 2, core not found,
+// not answering or not able to answer now (503) 4, any other failure (the
+// SQL, or core failing it) 1.
 func exitCode(err error) int {
 	if err == nil {
 		return exitOK
@@ -65,6 +68,8 @@ func exitCode(err error) int {
 		switch apiErr.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 			return exitNotFound
+		case http.StatusServiceUnavailable:
+			return exitUnreachable
 		}
 	}
 	return exitSQLError

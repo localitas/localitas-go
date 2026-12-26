@@ -150,7 +150,8 @@ func TestSQLMain_UsageErrorsAndNoCore(t *testing.T) {
 }
 
 // Exit codes: core refusing the database (401, 403, 404) is 3, core not
-// found or not answering 4, usage 2, any other failure 1.
+// found, not answering or not able to answer now (503) 4, usage 2, any
+// other failure 1.
 func TestExitCode(t *testing.T) {
 	refused := &url.Error{Op: "Post", URL: "http://127.0.0.1:1", Err: errors.New("connection refused")}
 	cases := []struct {
@@ -163,7 +164,7 @@ func TestExitCode(t *testing.T) {
 		{&client.APIError{StatusCode: 403}, exitNotFound},
 		{&client.APIError{StatusCode: 404}, exitNotFound},
 		{&client.APIError{StatusCode: 500}, exitSQLError},
-		{&client.APIError{StatusCode: 503}, exitSQLError},
+		{&client.APIError{StatusCode: 503}, exitUnreachable},
 		{refused, exitUnreachable},
 		{unreachableError{client.ErrNoCoreURL}, exitUnreachable},
 		{&url.Error{Op: "Post", URL: "x", Err: context.Canceled}, exitSQLError},
