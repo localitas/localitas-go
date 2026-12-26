@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +19,9 @@ var errAutomationUsage = errors.New("automation usage")
 const automationUsage = `Usage: localitas automation <subcommand>
 
 Subcommands:
+  trigger <automation> [--conf JSON] [--idempotency-key KEY] [--reason TEXT]
+                                     Run an automation now; --conf sets some of its params ('{"city":"Lyon"}'),
+                                     --idempotency-key makes a trigger sent again return the run it made
   runs <automation> [--limit N]      An automation's newest runs (by ID, or an app job's key)
   run <run>                          One run and its tasks' newest tries
   cancel <run> [--reason TEXT]       Mark a run still going failed: its running task stops, the rest is skipped
@@ -33,7 +38,7 @@ Subcommands:
 // arguments left.
 type controlFlags struct {
 	args                                         []string
-	reason, from                                 string
+	reason, from, conf, key                      string
 	limit                                        int
 	downstream, upstream, onlyFailed, past, futr bool
 }
@@ -55,6 +60,12 @@ func parseControlFlags(args []string) (controlFlags, error) {
 			f.reason, err = value()
 		case "--from":
 			f.from, err = value()
+		case "--conf":
+			if f.conf, err = value(); err == nil && !json.Valid([]byte(f.conf)) {
+				err = fmt.Errorf("--conf must be a JSON object, not %q", f.conf)
+			}
+		case "--idempotency-key":
+			f.key, err = value()
 		case "--limit":
 			var v string
 			if v, err = value(); err == nil {
@@ -97,6 +108,24 @@ func automationCommand(ctx context.Context, c *client.Client, args []string, out
 	}
 	a := c.Automation()
 	switch {
+	case args[0] == "trigger" && len(f.args) == 1:
+		opts := client.TriggerOptions{IdempotencyKey: f.key, TriggerInfo: f.reason}
+		if f.conf != "" {
+			opts.Conf = json.RawMessage(f.conf)
+		}
+		run, err := a.TriggerWithOptions(ctx, f.args[0], opts)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Run %s started (%s)", run.ID, run.Status)
+		if len(run.EventData) > 0 {
+			var params bytes.Buffer
+			if json.Compact(&params, run.EventData) == nil {
+				fmt.Fprintf(out, " with params %s", params.String())
+			}
+		}
+		fmt.Fprintln(out, ".")
+		return nil
 	case args[0] == "runs" && len(f.args) == 1:
 		runs, err := a.ListRuns(ctx, f.args[0], f.limit, 0)
 		if err != nil {
