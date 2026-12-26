@@ -568,6 +568,12 @@ func (n DAGNode) validate() error {
 			return fmt.Errorf("branch metadata: %w", err)
 		}
 		return b.validate()
+	case NodeTypeApproval:
+		var a Approval
+		if err := decodeStrict(n.Metadata, &a); err != nil {
+			return fmt.Errorf("approval metadata: %w", err)
+		}
+		return a.validate()
 	}
 	return nil
 }
