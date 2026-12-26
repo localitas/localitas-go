@@ -168,6 +168,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "                       The cluster settings: one value every node runs a declared key with")
 	fmt.Fprintln(os.Stderr, "  db migrations list|rollback")
 	fmt.Fprintln(os.Stderr, "                       A database's migrations; run one's down SQL (localitas db for more)")
+	fmt.Fprintln(os.Stderr, "  db export|import     A whole database as a SQLite file, out or in as a new database")
 	fmt.Fprintln(os.Stderr, "  files copy|quota     Copy a managed file or folder; read or set storage quotas (localitas files for more)")
 	fmt.Fprintln(os.Stderr, "  core-env [--for native|container]")
 	fmt.Fprintln(os.Stderr, "                       Print CORE_URL and LOCALITAS_API_TOKEN of this machine's core, as a")

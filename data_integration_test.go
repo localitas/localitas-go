@@ -1,10 +1,13 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -86,5 +89,50 @@ func TestRollbackDatabaseMigration_RunsTheDownSQLOnce(t *testing.T) {
 	var apiErr *APIError
 	if _, err := node2.RollbackDatabaseMigration(ctx, dbID, noDown.ID); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict {
 		t.Fatalf("rollback without down SQL: %v, want 409", err)
+	}
+}
+
+// A database exported through one node is a SQLite file of its rows alone,
+// and imported through the other it is a new database with the same rows,
+// blob and rowids; a file that is no database is refused 400.
+func TestExportImportDatabase_ThroughBothNodes(t *testing.T) {
+	ctx := context.Background()
+	node1 := New(integNodeURL(t, 1)).WithToken(integToken)
+	node2 := New(integNodeURL(t, 2)).WithToken(integToken)
+	dbID := integDatabase(t, node1, "sdk_go_export")
+	for _, s := range []string{
+		"CREATE TABLE notes (body TEXT, photo BLOB)",
+		"INSERT INTO notes (rowid, body, photo) VALUES (3, 'three', x'00ff'), (8, 'eight', NULL)",
+	} {
+		if _, err := node1.SQLExec(ctx, dbID, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var file bytes.Buffer
+	n, err := node2.ExportDatabase(ctx, dbID, &file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != int64(file.Len()) || !bytes.HasPrefix(file.Bytes(), []byte("SQLite format 3\x00")) {
+		t.Fatalf("export wrote %d bytes, %d read, starting %q", n, file.Len(), file.Bytes()[:min(16, file.Len())])
+	}
+	imported, err := node1.ImportDatabase(ctx, fmt.Sprintf("sdk_go_imported_%d", time.Now().UnixNano()), &file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = node1.DeleteDatabase(context.Background(), imported.ID) })
+	res, err := node2.SQLQuery(ctx, imported.ID, "SELECT rowid, body, hex(photo) FROM notes ORDER BY rowid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Rows) != 2 || res.Rows[0][0].String() != "3" || res.Rows[0][2].String() != "00FF" || res.Rows[1][1].String() != "eight" {
+		t.Fatalf("the imported database reads %+v through node 2", res.Rows)
+	}
+	var apiErr *APIError
+	if _, err := node2.ImportDatabase(ctx, "not_a_database", strings.NewReader("not a database")); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest {
+		t.Fatalf("import of a file that is no database: %v, want 400", err)
+	}
+	if _, err := node2.ExportDatabase(ctx, "db_01NOSUCHDATABASE00000000", io.Discard); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+		t.Fatalf("export of no database: %v, want 404", err)
 	}
 }

@@ -295,6 +295,33 @@ func (c *Client) DeleteDatabase(ctx context.Context, id string) error {
 	return c.do(ctx, "DELETE", "/apps/data/api/databases/"+url.PathEscape(id), nil, nil)
 }
 
+// ExportDatabase writes database id, whole, to w as a SQLite file: one
+// point in time, the person's tables without Localitas's own (its
+// replication tables and search index), which any sqlite3 opens. It
+// returns the bytes written. A system database is refused (403), as is an
+// export the node has no room to copy (507).
+func (c *Client) ExportDatabase(ctx context.Context, id string, w io.Writer) (int64, error) {
+	return c.Download(ctx, "/apps/data/api/databases/"+url.PathEscape(id)+"/export", w)
+}
+
+// ImportDatabase makes a new database named name ("" for the server's
+// default) from the SQLite file read from r: its tables, rows and rowids,
+// sequences, indexes, views, triggers and pragmas. Nothing is kept unless
+// all of it is. A file that is not SQLite, is in WAL mode, damaged, a
+// node's own copy or holds virtual tables is refused (400); one past
+// core.apps.data.import_max_bytes is 413; no room on the node is 507.
+func (c *Client) ImportDatabase(ctx context.Context, name string, r io.Reader) (*Database, error) {
+	path := "/apps/data/api/databases/import"
+	if name != "" {
+		path += "?name=" + url.QueryEscape(name)
+	}
+	var out Database
+	if err := c.Send(ctx, http.MethodPost, path, "application/vnd.sqlite3", r, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ----- Migrations ------------------------------------------------------------
 
 // ListDatabaseMigrations returns all migrations applied to a database.
