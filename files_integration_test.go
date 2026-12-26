@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -125,5 +126,51 @@ func TestQuota_SetReadAndRefusedPastIt(t *testing.T) {
 	back, err := admin.SetUserQuota(ctx, bobID, nil)
 	if err != nil || back.QuotaSet {
 		t.Fatalf("SetUserQuota(nil) = %+v, %v; want the default", back, err)
+	}
+}
+
+// Items shared together through node 2 are shared with bob, read through
+// node 1's Shared with me; a batch naming one item bob owns shares none.
+// A nested group's members are listed whole.
+func TestShareItems_AllOrNothingAndGroupMembers(t *testing.T) {
+	ctx := context.Background()
+	alice := New(integNodeURL(t, 2)).WithToken(integToken)
+	bob := New(integNodeURL(t, 1)).WithToken(bobToken)
+	stamp := time.Now().UnixNano()
+	a := uploadFile(t, alice, fmt.Sprintf("sdk-go-share-a-%d.txt", stamp), "a")
+	b := uploadFile(t, alice, fmt.Sprintf("sdk-go-share-b-%d.txt", stamp), "b")
+	n, err := alice.ShareItems(ctx, ShareRequest{ItemIDs: []string{a.ID, b.ID}, UserID: bobID, Level: "read"})
+	if err != nil || n != 2 {
+		t.Fatalf("share two items: %d %v", n, err)
+	}
+	for _, id := range []string{a.ID, b.ID} {
+		if got := nodeContent(t, integNodeURL(t, 1), bobToken, id); got == "" {
+			t.Fatalf("bob reads nothing of %s", id)
+		}
+	}
+	c := uploadFile(t, alice, fmt.Sprintf("sdk-go-share-c-%d.txt", stamp), "c")
+	own := uploadFile(t, bob, fmt.Sprintf("sdk-go-share-bobs-%d.txt", stamp), "bob's")
+	var apiErr *APIError
+	if _, err := alice.ShareItems(ctx, ShareRequest{ItemIDs: []string{c.ID, own.ID}, UserID: bobID, Level: "read"}); !errors.As(err, &apiErr) || apiErr.StatusCode < 400 || apiErr.StatusCode >= 500 {
+		t.Fatalf("a batch with an item alice may not share: %v, want refused", err)
+	}
+	req, _ := http.NewRequest("GET", integNodeURL(t, 1)+"/apps/filesystem/api/nodes/"+url.PathEscape(c.ID)+"/content", nil)
+	req.Header.Set("Authorization", "Bearer "+bobToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("bob reads the item of the refused batch: %d, want 404", resp.StatusCode)
+	}
+
+	ids, err := alice.GroupMemberIDs(ctx, "01KCN0000000000000000000V5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(ids)
+	if strings.Join(ids, ",") != "01KCN0000000000000000000A1,01KCN0000000000000000000B2,01KCN0000000000000000000C3" {
+		t.Fatalf("the viewers group's members: %v", ids)
 	}
 }

@@ -81,3 +81,44 @@ func (c *Client) storageUse(ctx context.Context, method, path string, body any) 
 	}
 	return &out, nil
 }
+
+// ShareRequest is ShareItems's share: items shared with a user or a group
+// (one of them) at a level ("read", "write" or "admin"); Notify (nil:
+// true) tells the people a share is newly made with.
+type ShareRequest struct {
+	ItemIDs []string `json:"item_ids"`
+	UserID  string   `json:"user_id,omitempty"`
+	GroupID string   `json:"group_id,omitempty"`
+	Level   string   `json:"level"`
+	Notify  *bool    `json:"notify,omitempty"`
+}
+
+type shareResponse struct {
+	Shared int `json:"shared"`
+}
+
+// ShareItems shares every item of req with its grantee, all or nothing:
+// one the caller may not manage refuses them all (403, naming it), as do
+// the grantee's own item or one in the trash (400). It returns how many
+// were shared.
+func (c *Client) ShareItems(ctx context.Context, req ShareRequest) (int, error) {
+	var out shareResponse
+	if err := c.do(ctx, "POST", "/apps/filesystem/api/shares", req, &out); err != nil {
+		return 0, err
+	}
+	return out.Shared, nil
+}
+
+type groupMembers struct {
+	UserIDs []string `json:"user_ids"`
+}
+
+// GroupMemberIDs returns the ID of every user in group groupID, those of
+// the groups it holds too, however deep.
+func (c *Client) GroupMemberIDs(ctx context.Context, groupID string) ([]string, error) {
+	var out groupMembers
+	if err := c.do(ctx, "GET", "/api/groups/"+url.PathEscape(groupID)+"/members", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.UserIDs, nil
+}
