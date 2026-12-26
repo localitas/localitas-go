@@ -55,6 +55,9 @@ Subcommands:
   assets emit <asset> [--data JSON] [--idempotency-key KEY]
                                      Record an update of an asset, keyed by KEY when given
   assets events <asset> [--limit N]  An asset's newest events
+  approvals ls                       The approvals waiting for your answer, across automations
+  approvals respond <run> <task> --chosen OPTION[,OPTION] [--params JSON]
+                                     Answer an approval: the options you choose and its form's params
 `
 
 // controlFlags are the flags the automation subcommands take, and the
@@ -69,6 +72,9 @@ type controlFlags struct {
 	reverse                                              bool
 	// mapIndex is --map-index, a mapped task's instance; nil when not given.
 	mapIndex *int
+	// An approval's answer (automation_approvals.go).
+	chosen []string
+	params string
 }
 
 func parseControlFlags(args []string) (controlFlags, error) {
@@ -154,6 +160,15 @@ func parseControlFlags(args []string) (controlFlags, error) {
 			f.past = true
 		case "--future":
 			f.futr = true
+		case "--chosen":
+			var v string
+			if v, err = value(); err == nil {
+				f.chosen = append(f.chosen, strings.Split(v, ",")...)
+			}
+		case "--params":
+			if f.params, err = value(); err == nil && !json.Valid([]byte(f.params)) {
+				err = fmt.Errorf("--params must be a JSON object, not %q", f.params)
+			}
 		default:
 			if strings.HasPrefix(a, "--") {
 				return f, fmt.Errorf("unknown flag %s", a)
@@ -341,6 +356,8 @@ func automationCommand(ctx context.Context, c *client.Client, args []string, out
 		return nil
 	case args[0] == "backfill" && len(f.args) == 2:
 		return backfillCommand(ctx, a, f, out)
+	case args[0] == "approvals" && len(f.args) >= 1:
+		return approvalsCommand(ctx, a, f, out)
 	}
 	return errAutomationUsage
 }
