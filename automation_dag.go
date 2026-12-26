@@ -93,6 +93,8 @@ type DAGNode struct {
 	// PriorityWeight (WeightRule).
 	Expand     *Expand `json:"expand,omitempty"`
 	WeightRule string  `json:"weight_rule,omitempty"`
+	// Outlets are the assets (by ID) the task updates when it succeeds.
+	Outlets []string `json:"outlets,omitempty"`
 }
 
 // Task is a node's settings as an automation task, Airflow's: the tasks it
@@ -416,14 +418,17 @@ type EventTrigger struct {
 // DagrunTimeout ("2h") marks a run still going that long after its start
 // failed.
 type TriggerConfig struct {
-	Periodic       *PeriodicTrigger `json:"periodic,omitempty"`
-	Event          *EventTrigger    `json:"event,omitempty"`
-	Retries        int              `json:"retries,omitempty"`
-	RetryDelay     string           `json:"retry_delay,omitempty"`
-	MaxActiveRuns  int              `json:"max_active_runs,omitempty"`
-	SLA            string           `json:"sla,omitempty"`
-	MaxActiveTasks int              `json:"max_active_tasks,omitempty"`
-	DagrunTimeout  string           `json:"dagrun_timeout,omitempty"`
+	Periodic *PeriodicTrigger `json:"periodic,omitempty"`
+	Event    *EventTrigger    `json:"event,omitempty"`
+	// Asset is trigger_type asset's condition: the assets whose updates
+	// run the automation.
+	Asset          *AssetTrigger `json:"asset,omitempty"`
+	Retries        int           `json:"retries,omitempty"`
+	RetryDelay     string        `json:"retry_delay,omitempty"`
+	MaxActiveRuns  int           `json:"max_active_runs,omitempty"`
+	SLA            string        `json:"sla,omitempty"`
+	MaxActiveTasks int           `json:"max_active_tasks,omitempty"`
+	DagrunTimeout  string        `json:"dagrun_timeout,omitempty"`
 }
 
 type CreateAutomationRequest struct {
