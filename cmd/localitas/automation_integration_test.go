@@ -156,3 +156,58 @@ func TestAutomationCommand_CancelClearMarkRerun(t *testing.T) {
 		t.Fatal("a limit that is no number was sent")
 	}
 }
+
+// automation backfill create makes a backfill of an hourly automation's last
+// four hours, one at a time, through one node; ls lists it with its
+// progress and show reads it through the other; pause, unpause and cancel
+// control it, the cancel ending the runs not started while the one held
+// finishes; a create without its times is refused before anything is sent.
+func TestAutomationCommand_Backfill(t *testing.T) {
+	ctx := context.Background()
+	c1 := client.New(integNodeURL(t, 1)).WithToken(integToken)
+	c2 := client.New(integNodeURL(t, 2)).WithToken(integToken)
+	ep := newHeldCalls(t)
+	name := fmt.Sprintf("cli_backfill_%d", time.Now().UnixNano())
+	work := client.HTTPNode("work", client.StrategyAnyNode, client.HTTPNodeSettings{URL: ep.url + "/work", Method: "POST", MaxRetries: client.Count(0), TimeoutMs: 600000})
+	auto, err := c1.Automation().Create(ctx, client.CreateAutomationRequest{Name: name, TriggerType: "periodic", IsEnabled: true,
+		TriggerConfig: client.TriggerConfig{Periodic: &client.PeriodicTrigger{Schedule: "0 * * * *", Timezone: "UTC"}},
+		DAGConfig:     client.DAGConfig{DAGID: name, Name: name, Nodes: []client.DAGNode{work}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { close(ep.release) })
+	hour := time.Now().UTC().Truncate(time.Hour)
+	var out bytes.Buffer
+	if err := automationCommand(ctx, c1, []string{"backfill", "create", auto.ID, "--from", hour.Add(-4 * time.Hour).Format(time.RFC3339), "--to", hour.Add(-time.Hour).Format(time.RFC3339),
+		"--reprocess", "failed", "--max-active-runs", "1", "--reverse"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	line := out.String()
+	id, _, _ := strings.Cut(line, " ")
+	if !strings.HasPrefix(id, "backfill_") || !strings.Contains(line, "running") || !strings.Contains(line, "reprocess failed  max 1 at once  newest first") || !strings.Contains(line, "4 slots: 4 runs") {
+		t.Fatalf("create said:\n%s", line)
+	}
+	waitFor(t, ep.calls, "the first run's call")
+
+	for _, step := range []struct{ args, want string }{
+		{"ls " + auto.ID, id + "  running"},
+		{"show " + id, "4 slots: 4 runs"},
+		{"pause " + id, id + "  paused"},
+		{"unpause " + id, id + "  running"},
+		{"cancel " + id, "3 failed"},
+	} {
+		out.Reset()
+		if err := automationCommand(ctx, c2, append([]string{"backfill"}, strings.Fields(step.args)...), &out); err != nil {
+			t.Fatalf("backfill %s: %v", step.args, err)
+		}
+		if !strings.Contains(out.String(), step.want) {
+			t.Fatalf("backfill %s said:\n%s\nwant %q", step.args, out.String(), step.want)
+		}
+	}
+	if err := automationCommand(ctx, c1, []string{"backfill", "create", auto.ID}, &out); err == nil || !strings.Contains(err.Error(), "RFC 3339") {
+		t.Fatalf("a create without its times: %v", err)
+	}
+	if err := automationCommand(ctx, c1, []string{"backfill", "create", auto.ID, "--max-active-runs", "-1"}, &out); err == nil {
+		t.Fatal("a negative max-active-runs was sent")
+	}
+}

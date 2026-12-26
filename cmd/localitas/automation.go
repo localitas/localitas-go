@@ -32,15 +32,24 @@ Subcommands:
   clear <run> [TASK...] [--downstream] [--upstream] [--only-failed] [--past] [--future] [--reason TEXT]
                                      Run tasks again (every task when none is named), with their retries
   rerun <run> [--from start|failed]  Run a finished run again as its next try
+  backfill create <automation> --from TIME --to TIME [--reprocess none|failed|completed] [--max-active-runs N] [--reverse] [--conf JSON]
+                                     Run every slot of the schedule in the range (RFC 3339 times) that has no run;
+                                     reprocess runs again the failed runs, or every run that ended; --conf sets params
+  backfill ls <automation>           An automation's newest backfills and their progress
+  backfill show <backfill>           One backfill and its progress
+  backfill cancel|pause|unpause <backfill>
+                                     Cancel (its runs not started end), pause or unpause a backfill
 `
 
 // controlFlags are the flags the automation subcommands take, and the
 // arguments left.
 type controlFlags struct {
 	args                                         []string
-	reason, from, conf, key                      string
+	reason, from, conf, key, to, reprocess       string
 	limit                                        int
+	maxActiveRuns                                *int
 	downstream, upstream, onlyFailed, past, futr bool
+	reverse                                      bool
 }
 
 func parseControlFlags(args []string) (controlFlags, error) {
@@ -66,6 +75,21 @@ func parseControlFlags(args []string) (controlFlags, error) {
 			}
 		case "--idempotency-key":
 			f.key, err = value()
+		case "--to":
+			f.to, err = value()
+		case "--reprocess":
+			f.reprocess, err = value()
+		case "--max-active-runs":
+			var v string
+			if v, err = value(); err == nil {
+				n, convErr := strconv.Atoi(v)
+				if convErr != nil || n < 0 {
+					err = fmt.Errorf("--max-active-runs must be 0 or more, not %q", v)
+				}
+				f.maxActiveRuns = &n
+			}
+		case "--reverse":
+			f.reverse = true
 		case "--limit":
 			var v string
 			if v, err = value(); err == nil {
@@ -198,8 +222,67 @@ func automationCommand(ctx context.Context, c *client.Client, args []string, out
 		}
 		fmt.Fprintf(out, "Run %s is running again (try %d).\n", run.ID, run.TryNumber)
 		return nil
+	case args[0] == "backfill" && len(f.args) == 2:
+		return backfillCommand(ctx, a, f, out)
 	}
 	return errAutomationUsage
+}
+
+// backfillCommand makes, lists, shows and controls backfills.
+func backfillCommand(ctx context.Context, a *client.AutomationClient, f controlFlags, out io.Writer) error {
+	var b *client.Backfill
+	var err error
+	switch f.args[0] {
+	case "create":
+		from, ferr := time.Parse(time.RFC3339, f.from)
+		to, terr := time.Parse(time.RFC3339, f.to)
+		if ferr != nil || terr != nil {
+			return fmt.Errorf("--from and --to must be RFC 3339 times (2026-12-01T00:00:00Z)")
+		}
+		req := client.BackfillRequest{From: from, To: to, Reprocess: f.reprocess, MaxActiveRuns: f.maxActiveRuns, Reverse: f.reverse}
+		if f.conf != "" {
+			req.Conf = json.RawMessage(f.conf)
+		}
+		b, err = a.CreateBackfill(ctx, f.args[1], req)
+	case "ls":
+		list, err := a.ListBackfills(ctx, f.args[1])
+		if err != nil {
+			return err
+		}
+		if len(list) == 0 {
+			fmt.Fprintln(out, "No backfills.")
+		}
+		for i := range list {
+			printBackfill(out, &list[i])
+		}
+		return nil
+	case "show":
+		b, err = a.GetBackfill(ctx, f.args[1])
+	case "cancel":
+		b, err = a.CancelBackfill(ctx, f.args[1])
+	case "pause":
+		b, err = a.PauseBackfill(ctx, f.args[1])
+	case "unpause":
+		b, err = a.UnpauseBackfill(ctx, f.args[1])
+	default:
+		return errAutomationUsage
+	}
+	if err != nil {
+		return err
+	}
+	printBackfill(out, b)
+	return nil
+}
+
+func printBackfill(out io.Writer, b *client.Backfill) {
+	fmt.Fprintf(out, "%s  %-9s  %s to %s  reprocess %s  max %d at once", b.ID, b.State, b.From.UTC().Format(time.RFC3339), b.To.UTC().Format(time.RFC3339), b.Reprocess, b.MaxActiveRuns)
+	if b.Reverse {
+		fmt.Fprint(out, "  newest first")
+	}
+	fmt.Fprintln(out)
+	if p := b.Progress; p != nil {
+		fmt.Fprintf(out, "  %d slots: %d runs (%d queued, %d running, %d completed, %d failed), %d left to their runs\n", p.Slots, p.Made, p.Queued, p.Running, p.Completed, p.Failed, p.Skipped)
+	}
 }
 
 func printRunLine(out io.Writer, r client.AutomationRun) {
