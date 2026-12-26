@@ -46,6 +46,9 @@ type AutomationRun struct {
 	// versions, which runs the latest.
 	VersionID string `json:"version_id,omitempty"`
 	Version   int    `json:"version,omitempty"`
+	// Parent is the task try whose run_automation started the run; nil for
+	// any other run.
+	Parent *RunParent `json:"parent,omitempty"`
 }
 
 type Automation struct {

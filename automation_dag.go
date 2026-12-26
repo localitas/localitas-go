@@ -87,6 +87,14 @@ type DAGNode struct {
 	Group            string   `json:"group,omitempty"`
 	TeardownFor      []string `json:"teardown_for,omitempty"`
 	OnFailureFailRun bool     `json:"on_failure_fail_run,omitempty"`
+
+	// Mapping and priority (automation_mapping.go): the list the task is
+	// mapped over (MappedOver), and how its waiting weight is made from
+	// PriorityWeight (WeightRule).
+	Expand     *Expand `json:"expand,omitempty"`
+	WeightRule string  `json:"weight_rule,omitempty"`
+	// Outlets are the assets (by ID) the task updates when it succeeds.
+	Outlets []string `json:"outlets,omitempty"`
 }
 
 // Task is a node's settings as an automation task, Airflow's: the tasks it
@@ -111,6 +119,10 @@ type Task struct {
 	RetryExponentialBackoff float64
 	MaxRetryDelay           string
 	ExecutionTimeout        string
+	// WeightRule makes the weight the task waits with from PriorityWeight:
+	// WeightRuleDownstream (core's default), WeightRuleUpstream or
+	// WeightRuleAbsolute.
+	WeightRule string
 }
 
 // WithTask is n with t's task settings.
@@ -126,6 +138,7 @@ func (n DAGNode) WithTask(t Task) DAGNode {
 	n.RetryExponentialBackoff = t.RetryExponentialBackoff
 	n.MaxRetryDelay = t.MaxRetryDelay
 	n.ExecutionTimeout = t.ExecutionTimeout
+	n.WeightRule = t.WeightRule
 	return n
 }
 
@@ -372,7 +385,7 @@ type Param struct {
 }
 
 // reservedNodeIDs are the names templates read a run's context by.
-var reservedNodeIDs = []string{"params", "run", "event"}
+var reservedNodeIDs = []string{"params", "run", "event", "map"}
 
 // PeriodicTrigger runs an automation on Schedule (cron) read in Timezone
 // (IANA; empty takes the cluster's default zone). Catchup is what runs of
@@ -405,14 +418,25 @@ type EventTrigger struct {
 // DagrunTimeout ("2h") marks a run still going that long after its start
 // failed.
 type TriggerConfig struct {
-	Periodic       *PeriodicTrigger `json:"periodic,omitempty"`
-	Event          *EventTrigger    `json:"event,omitempty"`
-	Retries        int              `json:"retries,omitempty"`
-	RetryDelay     string           `json:"retry_delay,omitempty"`
-	MaxActiveRuns  int              `json:"max_active_runs,omitempty"`
-	SLA            string           `json:"sla,omitempty"`
-	MaxActiveTasks int              `json:"max_active_tasks,omitempty"`
-	DagrunTimeout  string           `json:"dagrun_timeout,omitempty"`
+	Periodic *PeriodicTrigger `json:"periodic,omitempty"`
+	Event    *EventTrigger    `json:"event,omitempty"`
+	// Asset is trigger_type asset's condition: the assets whose updates
+	// run the automation.
+	Asset          *AssetTrigger `json:"asset,omitempty"`
+	Retries        int           `json:"retries,omitempty"`
+	RetryDelay     string        `json:"retry_delay,omitempty"`
+	MaxActiveRuns  int           `json:"max_active_runs,omitempty"`
+	SLA            string        `json:"sla,omitempty"`
+	MaxActiveTasks int           `json:"max_active_tasks,omitempty"`
+	DagrunTimeout  string        `json:"dagrun_timeout,omitempty"`
+
+	// Deadlines are when a run not finished yet is late; OnFailure,
+	// OnSuccess and OnRetry start an automation when a run or a task's try
+	// ends so (automation_subruns.go).
+	Deadlines []Deadline `json:"deadlines,omitempty"`
+	OnFailure *Callback  `json:"on_failure,omitempty"`
+	OnSuccess *Callback  `json:"on_success,omitempty"`
+	OnRetry   *Callback  `json:"on_retry,omitempty"`
 }
 
 type CreateAutomationRequest struct {
@@ -493,6 +517,9 @@ func (r CreateAutomationRequest) Validate() error {
 	if err := checkDuration("dagrun_timeout", t.DagrunTimeout, time.Second, maxRunTimeout); err != nil {
 		return err
 	}
+	if err := validateDeadlinesAndCallbacks(t, r.DAGConfig.Nodes); err != nil {
+		return err
+	}
 	for name, p := range r.DAGConfig.Params {
 		if !paramNamePattern.MatchString(name) {
 			return fmt.Errorf("param %q: a name is a letter or _ then letters, digits or _", name)
@@ -525,6 +552,9 @@ func (n DAGNode) validate() error {
 		return fmt.Errorf("trigger_rule %q is not one of %s", n.TriggerRule, strings.Join(triggerRules, ", "))
 	}
 	if err := n.validateAuthoring(); err != nil {
+		return err
+	}
+	if err := n.validateMapping(); err != nil {
 		return err
 	}
 	retries := 1
@@ -568,6 +598,18 @@ func (n DAGNode) validate() error {
 			return fmt.Errorf("branch metadata: %w", err)
 		}
 		return b.validate()
+	case NodeTypeApproval:
+		var a Approval
+		if err := decodeStrict(n.Metadata, &a); err != nil {
+			return fmt.Errorf("approval metadata: %w", err)
+		}
+		return a.validate()
+	case NodeTypeRunAutomation:
+		var s RunAutomation
+		if err := decodeStrict(n.Metadata, &s); err != nil {
+			return fmt.Errorf("run_automation metadata: %w", err)
+		}
+		return s.validate()
 	}
 	return nil
 }

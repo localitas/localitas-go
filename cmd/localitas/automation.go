@@ -28,11 +28,13 @@ Subcommands:
   cancel <run> [--reason TEXT]       Mark a run still going failed: its running task stops, the rest is skipped
   mark <run> failed|success [--reason TEXT]
                                      End a run still going in that state
-  mark <run> <task> success|failed|skipped [--downstream] [--upstream] [--reason TEXT]
-                                     Mark a task (and the tasks after or before it); the run goes on from it
-  clear <run> [TASK...] [--downstream] [--upstream] [--only-failed] [--past] [--future] [--latest] [--reason TEXT]
+  mark <run> <task> success|failed|skipped [--map-index N] [--downstream] [--upstream] [--reason TEXT]
+                                     Mark a task (and the tasks after or before it); the run goes on from it;
+                                     --map-index marks one instance of a mapped task, else every instance
+  clear <run> [TASK...] [--map-index N] [--downstream] [--upstream] [--only-failed] [--past] [--future] [--latest] [--reason TEXT]
                                      Run tasks again (every task when none is named), with their retries;
-                                     the run keeps its version, or with --latest runs the automation's current one
+                                     the run keeps its version, or with --latest runs the automation's current one;
+                                     --map-index clears one instance of the one mapped task named
   rerun <run> [--from start|failed]  Run a finished run again as its next try
   versions <automation>              The automation's versions, newest first
   versions <automation> <N>          Version N's code, as YAML
@@ -51,6 +53,15 @@ Subcommands:
                                      and the secret, shown this once
   webhook disable <automation>       Turn the webhook off: its secret is deleted
   webhook url <automation>           The URL to post to
+  assets ls                          Your assets
+  assets create <name> [--uri URI] [--kind data|file|folder] [--ref ID]
+                                     Make an asset (a file or folder asset names its managed file or folder by ID)
+  assets emit <asset> [--data JSON] [--idempotency-key KEY]
+                                     Record an update of an asset, keyed by KEY when given
+  assets events <asset> [--limit N]  An asset's newest events
+  approvals ls                       The approvals waiting for your answer, across automations
+  approvals respond <run> <task> --chosen OPTION[,OPTION] [--params JSON]
+                                     Answer an approval: the options you choose and its form's params
 `
 
 // controlFlags are the flags the automation subcommands take, and the
@@ -58,10 +69,16 @@ Subcommands:
 type controlFlags struct {
 	args                                                 []string
 	reason, from, out, conf, key, to, reprocess          string
+	uri, kind, ref, data                                 string
 	limit, version                                       int
 	maxActiveRuns                                        *int
 	downstream, upstream, onlyFailed, past, futr, latest bool
 	reverse                                              bool
+	// mapIndex is --map-index, a mapped task's instance; nil when not given.
+	mapIndex *int
+	// An approval's answer (automation_approvals.go).
+	chosen []string
+	params string
 }
 
 func parseControlFlags(args []string) (controlFlags, error) {
@@ -81,6 +98,14 @@ func parseControlFlags(args []string) (controlFlags, error) {
 			f.reason, err = value()
 		case "--from":
 			f.from, err = value()
+		case "--uri":
+			f.uri, err = value()
+		case "--kind":
+			f.kind, err = value()
+		case "--ref":
+			f.ref, err = value()
+		case "--data":
+			f.data, err = value()
 		case "--conf":
 			if f.conf, err = value(); err == nil && !json.Valid([]byte(f.conf)) {
 				err = fmt.Errorf("--conf must be a JSON object, not %q", f.conf)
@@ -116,6 +141,15 @@ func parseControlFlags(args []string) (controlFlags, error) {
 					err = fmt.Errorf("--version must be a version number, not %q", v)
 				}
 			}
+		case "--map-index":
+			var v string
+			if v, err = value(); err == nil {
+				var i int
+				if i, err = strconv.Atoi(v); err != nil || i < 0 {
+					err = fmt.Errorf("--map-index must be an instance's index from 0, not %q", v)
+				}
+				f.mapIndex = &i
+			}
 		case "--out":
 			f.out, err = value()
 		case "--latest":
@@ -130,6 +164,15 @@ func parseControlFlags(args []string) (controlFlags, error) {
 			f.past = true
 		case "--future":
 			f.futr = true
+		case "--chosen":
+			var v string
+			if v, err = value(); err == nil {
+				f.chosen = append(f.chosen, strings.Split(v, ",")...)
+			}
+		case "--params":
+			if f.params, err = value(); err == nil && !json.Valid([]byte(f.params)) {
+				err = fmt.Errorf("--params must be a JSON object, not %q", f.params)
+			}
 		default:
 			if strings.HasPrefix(a, "--") {
 				return f, fmt.Errorf("unknown flag %s", a)
@@ -148,6 +191,9 @@ func parseControlFlags(args []string) (controlFlags, error) {
 func automationCommand(ctx context.Context, c *client.Client, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errAutomationUsage
+	}
+	if args[0] == "assets" {
+		return assetsCommand(ctx, c, args[1:], out)
 	}
 	f, err := parseControlFlags(args[1:])
 	if err != nil {
@@ -207,14 +253,18 @@ func automationCommand(ctx context.Context, c *client.Client, args []string, out
 		fmt.Fprintf(out, "Run %s is %s.\n", run.ID, run.Status)
 		return nil
 	case args[0] == "mark" && len(f.args) == 3:
-		run, err := a.SetTaskState(ctx, f.args[0], f.args[1], client.TaskState{State: f.args[2], Downstream: f.downstream, Upstream: f.upstream, Reason: f.reason})
+		run, err := a.SetTaskState(ctx, f.args[0], f.args[1], client.TaskState{State: f.args[2], MapIndex: f.mapIndex, Downstream: f.downstream, Upstream: f.upstream, Reason: f.reason})
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "Task %s marked %s; run %s is %s (try %d).\n", f.args[1], f.args[2], run.ID, run.Status, run.TryNumber)
+		task := f.args[1]
+		if f.mapIndex != nil {
+			task = fmt.Sprintf("%s[%d]", task, *f.mapIndex)
+		}
+		fmt.Fprintf(out, "Task %s marked %s; run %s is %s (try %d).\n", task, f.args[2], run.ID, run.Status, run.TryNumber)
 		return nil
 	case args[0] == "clear" && len(f.args) >= 1:
-		res, err := a.Clear(ctx, f.args[0], client.ClearTasks{Tasks: f.args[1:], Downstream: f.downstream, Upstream: f.upstream, OnlyFailed: f.onlyFailed,
+		res, err := a.Clear(ctx, f.args[0], client.ClearTasks{Tasks: f.args[1:], MapIndex: f.mapIndex, Downstream: f.downstream, Upstream: f.upstream, OnlyFailed: f.onlyFailed,
 			Past: f.past, Future: f.futr, Reason: f.reason, RunOnLatest: f.latest})
 		if err != nil {
 			return err
@@ -312,6 +362,86 @@ func automationCommand(ctx context.Context, c *client.Client, args []string, out
 		return backfillCommand(ctx, a, f, out)
 	case args[0] == "webhook" && len(f.args) == 2:
 		return webhookCommand(ctx, a, f.args[0], f.args[1], out)
+	case args[0] == "approvals" && len(f.args) >= 1:
+		return approvalsCommand(ctx, a, f, out)
+	}
+	return errAutomationUsage
+}
+
+// assetsCommand lists, makes and updates the caller's assets.
+func assetsCommand(ctx context.Context, c *client.Client, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errAutomationUsage
+	}
+	f, err := parseControlFlags(args[1:])
+	if err != nil {
+		return err
+	}
+	a := c.Automation()
+	switch {
+	case args[0] == "ls" && len(f.args) == 0:
+		assets, err := a.ListAssets(ctx)
+		if err != nil {
+			return err
+		}
+		if len(assets) == 0 {
+			fmt.Fprintln(out, "No assets.")
+		}
+		for _, s := range assets {
+			fmt.Fprintf(out, "%s  %-6s  %s", s.ID, s.Kind, s.Name)
+			if s.RefID != "" {
+				fmt.Fprintf(out, "  %s", s.RefID)
+			}
+			if s.URI != "" {
+				fmt.Fprintf(out, "  %s", s.URI)
+			}
+			fmt.Fprintln(out)
+		}
+		return nil
+	case args[0] == "create" && len(f.args) == 1:
+		s, err := a.CreateAsset(ctx, client.NewAsset{Name: f.args[0], URI: f.uri, Kind: f.kind, RefID: f.ref})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Asset %s created: %s\n", s.Name, s.ID)
+		return nil
+	case args[0] == "emit" && len(f.args) == 1:
+		var data any
+		if f.data != "" {
+			if !json.Valid([]byte(f.data)) {
+				return fmt.Errorf("--data is not JSON: %s", f.data)
+			}
+			data = json.RawMessage(f.data)
+		}
+		e, err := a.EmitAssetEvent(ctx, f.args[0], data, f.key)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Event %d of asset %s recorded.\n", e.ID, e.AssetID)
+		return nil
+	case args[0] == "events" && len(f.args) == 1:
+		events, err := a.ListAssetEvents(ctx, f.args[0], 0, f.limit)
+		if err != nil {
+			return err
+		}
+		if len(events) == 0 {
+			fmt.Fprintln(out, "No events.")
+		}
+		for _, e := range events {
+			fmt.Fprintf(out, "%d  %s", e.ID, e.CreatedAt.UTC().Format(time.RFC3339))
+			switch {
+			case e.RunID != "":
+				fmt.Fprintf(out, "  run %s task %s try %d", e.RunID, e.TaskID, e.TryNumber)
+			case e.IdempotencyKey != "":
+				fmt.Fprintf(out, "  %s", e.IdempotencyKey)
+			}
+			var data bytes.Buffer
+			if json.Compact(&data, e.Data) != nil {
+				data.Write(e.Data)
+			}
+			fmt.Fprintf(out, "  %s\n", data.Bytes())
+		}
+		return nil
 	}
 	return errAutomationUsage
 }
@@ -459,15 +589,16 @@ func printRun(out io.Writer, r *client.AutomationRun) {
 	if r.Version > 0 {
 		fmt.Fprintf(out, "  runs version %d\n", r.Version)
 	}
+	// Each task's newest try, a mapped task's instances each as node[index].
 	latest := map[string]client.AutomationTask{}
 	var order []string
 	for _, s := range r.Steps {
-		l, ok := latest[s.NodeID]
+		l, ok := latest[s.Key()]
 		if !ok {
-			order = append(order, s.NodeID)
+			order = append(order, s.Key())
 		}
 		if !ok || s.TryNumber > l.TryNumber {
-			latest[s.NodeID] = s
+			latest[s.Key()] = s
 		}
 	}
 	for _, id := range order {

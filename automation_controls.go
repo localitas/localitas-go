@@ -20,6 +20,9 @@ type AutomationTask struct {
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
 	Error       string     `json:"error,omitempty"`
 	ClaimedNode string     `json:"claimed_node,omitempty"`
+	// MapIndex is a mapped task instance's index from 0, -1 for any other
+	// task (Key names it).
+	MapIndex int `json:"map_index"`
 }
 
 // The states a run's or a task's mark sets.
@@ -95,7 +98,10 @@ func (a *AutomationClient) SetRunState(ctx context.Context, runID, state, reason
 // TaskStateFailed or TaskStateSkipped), whether the tasks after it
 // (Downstream) or before it (Upstream) take it too, and why.
 type TaskState struct {
-	State      string `json:"state"`
+	State string `json:"state"`
+	// MapIndex marks the one instance of a mapped task (Instance(3)); nil
+	// marks every instance.
+	MapIndex   *int   `json:"map_index,omitempty"`
 	Downstream bool   `json:"downstream,omitempty"`
 	Upstream   bool   `json:"upstream,omitempty"`
 	Reason     string `json:"reason,omitempty"`
@@ -121,7 +127,10 @@ func (a *AutomationClient) SetTaskState(ctx context.Context, runID, task string,
 // set; and why. A cleared run keeps the version it ran; RunOnLatest moves
 // it onto the automation's current version.
 type ClearTasks struct {
-	Tasks       []string   `json:"tasks,omitempty"`
+	Tasks []string `json:"tasks,omitempty"`
+	// MapIndex clears the one instance of the mapped task named alone in
+	// Tasks; nil clears every instance (made again from its upstream's list).
+	MapIndex    *int       `json:"map_index,omitempty"`
 	Downstream  bool       `json:"downstream,omitempty"`
 	Upstream    bool       `json:"upstream,omitempty"`
 	OnlyFailed  bool       `json:"only_failed,omitempty"`
