@@ -49,6 +49,10 @@ Subcommands:
   backfill show <backfill>           One backfill and its progress
   backfill cancel|pause|unpause <backfill>
                                      Cancel (its runs not started end), pause or unpause a backfill
+  webhook enable|rotate <automation> Turn the automation's webhook on, or give it a new secret: prints its URL
+                                     and the secret, shown this once
+  webhook disable <automation>       Turn the webhook off: its secret is deleted
+  webhook url <automation>           The URL to post to
   assets ls                          Your assets
   assets create <name> [--uri URI] [--kind data|file|folder] [--ref ID]
                                      Make an asset (a file or folder asset names its managed file or folder by ID)
@@ -371,6 +375,8 @@ func automationCommand(ctx context.Context, c *client.Client, args []string, out
 		return nil
 	case args[0] == "backfill" && len(f.args) == 2:
 		return backfillCommand(ctx, a, f, out)
+	case args[0] == "webhook" && len(f.args) == 2:
+		return webhookCommand(ctx, a, f.args[0], f.args[1], out)
 	case args[0] == "approvals" && len(f.args) >= 1:
 		return approvalsCommand(ctx, a, f, out)
 	}
@@ -453,6 +459,44 @@ func assetsCommand(ctx context.Context, c *client.Client, args []string, out io.
 		return nil
 	}
 	return errAutomationUsage
+}
+
+// webhookCommand turns an automation's webhook on, rotates or disables it,
+// or shows its URL. The secret is printed by enable and rotate, the only
+// time core shows it.
+func webhookCommand(ctx context.Context, a *client.AutomationClient, action, automationID string, out io.Writer) error {
+	var made *client.WebhookSecret
+	var err error
+	switch action {
+	case "enable":
+		made, err = a.EnableWebhook(ctx, automationID)
+	case "rotate":
+		made, err = a.RotateWebhook(ctx, automationID)
+	case "disable":
+		if err := a.DisableWebhook(ctx, automationID); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "The webhook of %s is off; requests to it are refused.\n", automationID)
+		return nil
+	case "url":
+		info, err := a.Webhook(ctx, automationID)
+		if err != nil {
+			return err
+		}
+		if !info.Enabled {
+			fmt.Fprintf(out, "The webhook of %s is off.\n", automationID)
+			return nil
+		}
+		fmt.Fprintln(out, info.URL)
+		return nil
+	default:
+		return errAutomationUsage
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "URL:    %s\nSecret: %s\nKeep the secret now: it is not shown again. Sign each request with the header\n%s: t=<unix seconds>,v1=<hex HMAC-SHA256 of \"<t>.<body>\" with the secret>.\n", made.URL, made.Secret, made.SignatureHeader)
+	return nil
 }
 
 func printDiff(out io.Writer, d *client.VersionDiff) {
