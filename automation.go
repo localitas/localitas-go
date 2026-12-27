@@ -77,6 +77,10 @@ type Automation struct {
 	// now runs (Versions).
 	Version   int    `json:"version,omitempty"`
 	VersionID string `json:"version_id,omitempty"`
+	// OwnerID is its owner; Access is the caller's level on it (read,
+	// write or admin) where core answers it: Get, ListShared.
+	OwnerID string `json:"owner_id,omitempty"`
+	Access  string `json:"access,omitempty"`
 }
 
 func (a *AutomationClient) List(ctx context.Context) ([]Automation, error) {

@@ -62,6 +62,13 @@ Subcommands:
   approvals ls                       The approvals waiting for your answer, across automations
   approvals respond <run> <task> --chosen OPTION[,OPTION] [--params JSON]
                                      Answer an approval: the options you choose and its form's params
+  share <automation> <user> [--level read|write|admin]
+                                     Share an automation with a person (default read): read sees it and its runs,
+                                     write also runs and edits it, admin also shares and deletes it;
+                                     its runs act as its owner, whoever starts them
+  unshare <automation> <user>        Stop sharing an automation with a person
+  shares <automation>                Who an automation is shared with, and at what level
+  shared                             The automations other people shared with you
 `
 
 // controlFlags are the flags the automation subcommands take, and the
@@ -79,6 +86,8 @@ type controlFlags struct {
 	// An approval's answer (automation_approvals.go).
 	chosen []string
 	params string
+	// level is --level, a share's (automation_sharing.go).
+	level string
 }
 
 func parseControlFlags(args []string) (controlFlags, error) {
@@ -173,6 +182,8 @@ func parseControlFlags(args []string) (controlFlags, error) {
 			if f.params, err = value(); err == nil && !json.Valid([]byte(f.params)) {
 				err = fmt.Errorf("--params must be a JSON object, not %q", f.params)
 			}
+		case "--level":
+			f.level, err = value()
 		default:
 			if strings.HasPrefix(a, "--") {
 				return f, fmt.Errorf("unknown flag %s", a)
@@ -198,6 +209,10 @@ func automationCommand(ctx context.Context, c *client.Client, args []string, out
 	f, err := parseControlFlags(args[1:])
 	if err != nil {
 		return err
+	}
+	switch args[0] {
+	case "share", "unshare", "shares", "shared":
+		return sharingCommand(ctx, c.Automation(), args[0], f, out)
 	}
 	a := c.Automation()
 	switch {
