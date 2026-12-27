@@ -25,7 +25,9 @@ func TestAutomationSharing_ThroughTheSDK(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = alice.do(context.Background(), "DELETE", "/apps/automation/api/automations/"+auto.ID, nil, nil) })
+	t.Cleanup(func() {
+		_ = alice.do(context.Background(), "DELETE", "/apps/automation/api/automations/"+auto.ID, nil, nil)
+	})
 
 	if _, err := alice.Automation().Share(ctx, auto.ID, bobID, ShareRead); err != nil {
 		t.Fatal(err)
