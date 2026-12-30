@@ -85,6 +85,27 @@ func sharingCommand(ctx context.Context, a *client.AutomationClient, sub string,
 			fmt.Fprintf(out, "%s  %s  %s (owner %s)\n", auto.ID, auto.Access, auto.Name, auto.OwnerID)
 		}
 		return nil
+	case sub == "everyone" && len(f.args) == 0:
+		autos, err := a.ListEveryones(ctx, f.away)
+		if err != nil {
+			return err
+		}
+		if len(autos) == 0 {
+			fmt.Fprintln(out, "No one else's automations.")
+		}
+		for _, auto := range autos {
+			owner := auto.OwnerID
+			if o := auto.Owner; o != nil {
+				if o.Name != "" {
+					owner = o.Name + " <" + o.Email + ">"
+				}
+				if o.State != client.OwnerActive {
+					owner += ", " + o.State
+				}
+			}
+			fmt.Fprintf(out, "%s  %s (owner %s)\n", auto.ID, auto.Name, owner)
+		}
+		return nil
 	}
 	return errAutomationUsage
 }

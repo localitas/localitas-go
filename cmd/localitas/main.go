@@ -100,6 +100,16 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
+	case "audit":
+		err := auditCommand(context.Background(), newClient(), args[1:], os.Stdout)
+		if errors.Is(err, errAuditUsage) {
+			fmt.Fprint(os.Stderr, auditUsage)
+			os.Exit(1)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 	case "settings":
 		err := settingsCommand(context.Background(), newClient(), args[1:], os.Stdout)
 		if errors.Is(err, errSettingsUsage) {
@@ -174,6 +184,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  roles requests       What the apps ask for in their roles.json, and where each stands")
 	fmt.Fprintln(os.Stderr, "  roles approve <app> <name>")
 	fmt.Fprintln(os.Stderr, "                       Approve the role an app asks for: saved as a role for that app alone")
+	fmt.Fprintln(os.Stderr, "  audit [--mine]       What admins did to what people keep, and to people (localitas audit -h)")
 	fmt.Fprintln(os.Stderr, "  settings list|get|set|reset")
 	fmt.Fprintln(os.Stderr, "                       The cluster settings: one value every node runs a declared key with")
 	fmt.Fprintln(os.Stderr, "  automation runs|run|cancel|mark|clear|rerun|versions|diff|export|import")

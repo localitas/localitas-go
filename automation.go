@@ -18,14 +18,17 @@ func (c *Client) Automation() *AutomationClient {
 }
 
 type AutomationRun struct {
-	ID           string     `json:"id"`
-	AutomationID string     `json:"automation_id"`
-	Status       string     `json:"status"`
-	TriggeredBy  string     `json:"triggered_by"`
-	StartedAt    *time.Time `json:"started_at,omitempty"`
-	CompletedAt  *time.Time `json:"completed_at,omitempty"`
-	DurationMs   int64      `json:"duration_ms,omitempty"`
-	Error        string     `json:"error,omitempty"`
+	ID           string `json:"id"`
+	AutomationID string `json:"automation_id"`
+	Status       string `json:"status"`
+	TriggeredBy  string `json:"triggered_by"`
+	// OwnerID is whom the run acts as: its automation's owner when it was
+	// made, whoever started it.
+	OwnerID     string     `json:"owner_id,omitempty"`
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	DurationMs  int64      `json:"duration_ms,omitempty"`
+	Error       string     `json:"error,omitempty"`
 	// Result is the run's result, any JSON value; nil when it has none.
 	Result json.RawMessage `json:"result,omitempty"`
 	// CompletionChannel is the automations cache channel core hints this
@@ -81,6 +84,30 @@ type Automation struct {
 	// write or admin) where core answers it: Get, ListShared.
 	OwnerID string `json:"owner_id,omitempty"`
 	Access  string `json:"access,omitempty"`
+	// AdminControl is set when the caller's level is an admin of the
+	// cluster's on another person's automation: what they open and change
+	// is recorded in the audit log and its owner told (Get).
+	AdminControl bool `json:"admin_control,omitempty"`
+	// Owner is who owns it, as ListEveryones answers it.
+	Owner *AutomationOwner `json:"owner,omitempty"`
+}
+
+// The states an automation's owner is in (AutomationOwner.State).
+const (
+	OwnerActive   = "active"
+	OwnerDisabled = "disabled"
+	OwnerGone     = "gone"
+)
+
+// AutomationOwner is an automation's owner as ListEveryones answers it:
+// their ID, name and email while they are a person of the cluster, and
+// their state: OwnerActive, OwnerDisabled (an admin disabled them; their
+// automations do not run) or OwnerGone (no such person any more).
+type AutomationOwner struct {
+	ID    string `json:"id"`
+	Name  string `json:"name,omitempty"`
+	Email string `json:"email,omitempty"`
+	State string `json:"state"`
 }
 
 func (a *AutomationClient) List(ctx context.Context) ([]Automation, error) {
