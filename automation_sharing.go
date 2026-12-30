@@ -98,11 +98,12 @@ type AutomationTransfer struct {
 
 // Transfer hands automationID to userID, who owns it from then on: its
 // runs act as them, its grants stay, its webhook is turned off, and its
-// previous owner keeps no access unless a grant gives it. Only its owner
-// transfers it, or an admin of the cluster when its owner is gone (403
-// otherwise); refused are a person whose account makes no automations or
-// who could not save it (400), and a transfer while a run or backfill of it
-// goes or onto a name the new owner has (409).
+// previous owner keeps no access unless a grant gives it. Its owner
+// transfers it, or an admin of the cluster (recorded in the audit log, its
+// owner told); anyone else is refused (403). Refused too are a person
+// whose account makes no automations or who could not save it (400), and a
+// transfer while a run or backfill of it goes or onto a name the new owner
+// has (409).
 func (a *AutomationClient) Transfer(ctx context.Context, automationID, userID string) (*AutomationTransfer, error) {
 	if userID == "" {
 		return nil, fmt.Errorf("a transfer names the person it goes to")
@@ -134,6 +135,35 @@ func (a *AutomationClient) ListShared(ctx context.Context) ([]Automation, error)
 		Automations []Automation `json:"automations"`
 	}
 	if err := a.client.do(ctx, "GET", "/apps/automation/api/automations?source=shared", nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Automations, nil
+}
+
+// Get reads automationID with the caller's level on it (Access) and, for
+// an admin of the cluster on another person's, AdminControl.
+func (a *AutomationClient) Get(ctx context.Context, automationID string) (*Automation, error) {
+	var out Automation
+	if err := a.client.do(ctx, "GET", "/apps/automation/api/automations/"+url.PathEscape(automationID), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListEveryones lists other people's automations the caller may read, each
+// with its Owner: every person's for an admin of the cluster (who may open
+// and fix them, recorded and their owners told), what is shared with
+// anyone else. awayOnly keeps those whose owner is disabled or gone, for an
+// admin to transfer or delete.
+func (a *AutomationClient) ListEveryones(ctx context.Context, awayOnly bool) ([]Automation, error) {
+	path := "/apps/automation/api/automations?source=everyone"
+	if awayOnly {
+		path += "&owner=away"
+	}
+	var resp struct {
+		Automations []Automation `json:"automations"`
+	}
+	if err := a.client.do(ctx, "GET", path, nil, &resp); err != nil {
 		return nil, err
 	}
 	return resp.Automations, nil

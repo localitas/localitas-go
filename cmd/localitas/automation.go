@@ -81,7 +81,11 @@ Subcommands:
   shares <automation>                Who an automation is shared with, and at what level
   shared                             The automations other people shared with you
   transfer <automation> <user>       Hand an automation you own to another person: its runs act as them,
-                                     its webhook is turned off, and you keep no access unless they share it
+                                     its webhook is turned off, and you keep no access unless they share it;
+                                     an admin of the cluster transfers anyone's (recorded, its owner told)
+  everyone [--away]                  Other people's automations you may read, with their owners: every
+                                     person's for an admin of the cluster; --away keeps those whose owner
+                                     is disabled or gone
 `
 
 // controlFlags are the flags the automation subcommands take, and the
@@ -111,6 +115,9 @@ type controlFlags struct {
 	cluster     bool
 	// dryRun is --dry-run: a backfill said, not made.
 	dryRun bool
+	// away is --away: everyone's automations whose owner is disabled or
+	// gone.
+	away bool
 }
 
 func parseControlFlags(args []string) (controlFlags, error) {
@@ -217,6 +224,8 @@ func parseControlFlags(args []string) (controlFlags, error) {
 			f.cluster = true
 		case "--dry-run":
 			f.dryRun = true
+		case "--away":
+			f.away = true
 		default:
 			if strings.HasPrefix(a, "--") {
 				return f, fmt.Errorf("unknown flag %s", a)
@@ -247,7 +256,7 @@ func automationCommand(ctx context.Context, c *client.Client, args []string, out
 		return err
 	}
 	switch args[0] {
-	case "share", "unshare", "shares", "shared", "transfer":
+	case "share", "unshare", "shares", "shared", "transfer", "everyone":
 		return sharingCommand(ctx, c.Automation(), args[0], f, out)
 	}
 	a := c.Automation()
