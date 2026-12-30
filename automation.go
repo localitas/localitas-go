@@ -36,8 +36,9 @@ type AutomationRun struct {
 	// is its next); LogicalTime is the slot or moment it stands for.
 	TryNumber   int        `json:"try_number,omitempty"`
 	LogicalTime *time.Time `json:"logical_time,omitempty"`
-	// EventData is the data of the event that started the run, or, for any
-	// other run, its params resolved (the defaults with its conf over them).
+	// EventData is the data of the event that started the run, for a run
+	// its webhook started the request (a WebhookPayload), or, for any other
+	// run, its params resolved (the defaults with its conf over them).
 	EventData json.RawMessage `json:"event_data,omitempty"`
 	// Steps are every try of every task, as GetRun reads them.
 	Steps []AutomationTask `json:"steps,omitempty"`
