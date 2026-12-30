@@ -42,9 +42,10 @@ Subcommands:
   export <automation> [--version N] [--out FILE]
                                      The automation as a YAML document (its current version, or version N)
   import <FILE|->                    Create your automation from a YAML document, or update yours of its name
-  backfill create <automation> --from TIME --to TIME [--reprocess none|failed|completed] [--max-active-runs N] [--reverse] [--conf JSON]
+  backfill create <automation> --from TIME --to TIME [--reprocess none|failed|completed] [--max-active-runs N] [--reverse] [--conf JSON] [--dry-run]
                                      Run every slot of the schedule in the range (RFC 3339 times) that has no run;
-                                     reprocess runs again the failed runs, or every run that ended; --conf sets params
+                                     reprocess runs again the failed runs, or every run that ended; --conf sets params;
+                                     --dry-run lists the slots it would run and makes nothing
   backfill ls <automation>           An automation's newest backfills and their progress
   backfill show <backfill>           One backfill and its progress
   backfill cancel|pause|unpause <backfill>
@@ -59,6 +60,11 @@ Subcommands:
   assets emit <asset> [--data JSON] [--idempotency-key KEY]
                                      Record an update of an asset, keyed by KEY when given
   assets events <asset> [--limit N]  An asset's newest events
+  variables ls                       Your variables and the cluster's (templates read them as {{var.<name>}})
+  variables set <name> <value> [--description TEXT] [--cluster]
+                                     Set a variable of yours, or with --cluster the cluster's (admins);
+                                     a secret belongs in the vault, not a variable
+  variables rm <name> [--cluster]    Delete a variable of yours, or the cluster's
   approvals ls                       The approvals waiting for your answer, across automations
   approvals respond <run> <task> --chosen OPTION[,OPTION] [--params JSON]
                                      Answer an approval: the options you choose and its form's params
@@ -95,6 +101,12 @@ type controlFlags struct {
 	// level is --level, a share's; group is --group, the group a share is
 	// for (automation_sharing.go).
 	level, group string
+	// description is --description, a variable's; cluster is --cluster, a
+	// cluster variable (automation_variables.go).
+	description string
+	cluster     bool
+	// dryRun is --dry-run: a backfill said, not made.
+	dryRun bool
 }
 
 func parseControlFlags(args []string) (controlFlags, error) {
@@ -193,6 +205,12 @@ func parseControlFlags(args []string) (controlFlags, error) {
 			f.level, err = value()
 		case "--group":
 			f.group, err = value()
+		case "--description":
+			f.description, err = value()
+		case "--cluster":
+			f.cluster = true
+		case "--dry-run":
+			f.dryRun = true
 		default:
 			if strings.HasPrefix(a, "--") {
 				return f, fmt.Errorf("unknown flag %s", a)
@@ -214,6 +232,9 @@ func automationCommand(ctx context.Context, c *client.Client, args []string, out
 	}
 	if args[0] == "assets" {
 		return assetsCommand(ctx, c, args[1:], out)
+	}
+	if args[0] == "variables" {
+		return variablesCommand(ctx, c, args[1:], out)
 	}
 	f, err := parseControlFlags(args[1:])
 	if err != nil {
@@ -554,6 +575,14 @@ func backfillCommand(ctx context.Context, a *client.AutomationClient, f controlF
 		if f.conf != "" {
 			req.Conf = json.RawMessage(f.conf)
 		}
+		if f.dryRun {
+			d, err := a.DryRunBackfill(ctx, f.args[1], req)
+			if err != nil {
+				return err
+			}
+			printBackfillDryRun(out, d)
+			return nil
+		}
 		b, err = a.CreateBackfill(ctx, f.args[1], req)
 	case "ls":
 		list, err := a.ListBackfills(ctx, f.args[1])
@@ -594,6 +623,23 @@ func printBackfill(out io.Writer, b *client.Backfill) {
 	if p := b.Progress; p != nil {
 		fmt.Fprintf(out, "  %d slots: %d runs (%d queued, %d running, %d completed, %d failed), %d left to their runs\n", p.Slots, p.Made, p.Queued, p.Running, p.Completed, p.Failed, p.Skipped)
 	}
+}
+
+// printBackfillDryRun writes what a backfill would do, a line a slot.
+func printBackfillDryRun(out io.Writer, d *client.BackfillDryRun) {
+	fmt.Fprintf(out, "Dry run of a backfill of %s, %s to %s, reprocess %s: nothing was made.\n", d.AutomationID, d.From.UTC().Format(time.RFC3339), d.To.UTC().Format(time.RFC3339), d.Reprocess)
+	for _, s := range d.Slots {
+		fmt.Fprintf(out, "  %s", s.LogicalTime.UTC().Format(time.RFC3339))
+		if s.Node != "" {
+			fmt.Fprintf(out, "  %s", s.Node)
+		}
+		if s.Action == client.BackfillDryRunReprocess {
+			fmt.Fprintf(out, "  runs %s again\n", s.RunID)
+		} else {
+			fmt.Fprintln(out, "  a new run")
+		}
+	}
+	fmt.Fprintf(out, "%d slots would run; %d runs of the range are left as they are.\n", d.Total, d.Skipped)
 }
 
 func printRunLine(out io.Writer, r client.AutomationRun) {
