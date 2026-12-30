@@ -2,8 +2,12 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"strconv"
+	"sync/atomic"
 )
 
 // Scope represents an authorization level.
@@ -93,9 +97,33 @@ func GetName(ctx context.Context) string {
 	return v
 }
 
+// NoIdentityKeyMessage is what an app answers, 503, while it holds no
+// public key of core's to verify identity tokens with: the app is not set
+// up, and the caller's token may be good.
+const NoIdentityKeyMessage = "this app cannot verify who is calling: it holds no identity public key of core's; give it LOCALITAS_IDENTITY_PUBLIC_KEY, or CORE_URL and LOCALITAS_API_TOKEN to fetch it from core"
+
+// noIdentityKeyLogged is whether the app's log says it holds no key, since
+// it last verified a token.
+var noIdentityKeyLogged atomic.Bool
+
+// refuseNoIdentityKey answers 503 for an app that cannot verify any token,
+// and says so in the app's log once, until it verifies a token again.
+func refuseNoIdentityKey(w http.ResponseWriter) {
+	if noIdentityKeyLogged.CompareAndSwap(false, true) {
+		slog.Error("refusing every request: " + NoIdentityKeyMessage)
+	}
+	body, _ := json.Marshal(struct {
+		Error string `json:"error"`
+	}{NoIdentityKeyMessage})
+	w.Header().Set("Retry-After", strconv.Itoa(int(keyFetchRetry.Seconds())))
+	http.Error(w, string(body), http.StatusServiceUnavailable)
+}
+
 // AuthMiddleware verifies the identity token core puts on every request it
 // forwards to the app (see ParseBearerToken) and sets the user and scope in
-// the request context. Requests without a verified user get a 401.
+// the request context. Requests without a verified user get a 401. An app
+// holding no key to verify with (ErrNoIdentityKey) answers 503: it is not
+// set up, which is no fault of the caller's token.
 func AuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := TokenFromRequest(r)
@@ -108,9 +136,16 @@ func AuthMiddleware(next http.Handler) http.Handler {
 			http.Error(w, `{"error":"the token is addressed to another app"}`, http.StatusUnauthorized)
 			return
 		}
+		if errors.Is(err, ErrNoIdentityKey) {
+			refuseNoIdentityKey(w)
+			return
+		}
 		if err != nil {
 			http.Error(w, `{"error":"invalid token"}`, http.StatusUnauthorized)
 			return
+		}
+		if noIdentityKeyLogged.Load() {
+			noIdentityKeyLogged.Store(false)
 		}
 		if claims.System {
 			ctx := context.WithValue(r.Context(), ctxSystem, true)

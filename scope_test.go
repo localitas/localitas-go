@@ -1,9 +1,11 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -166,6 +168,78 @@ func TestAuthMiddleware_AdmitsTheSystemCaller(t *testing.T) {
 	})).ServeHTTP(w, req)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("forged system token: %d, want 401", w.Code)
+	}
+}
+
+// An app holding no public key of core's (no LOCALITAS_IDENTITY_PUBLIC_KEY,
+// none fetched from core) cannot verify any token: it answers 503 naming
+// what it lacks, not 401 "invalid token", which blames the caller's token,
+// and says so in its log once until it verifies a token again. The answer
+// holds no secret of the app's. A forged token to an app that holds the key
+// is still a 401.
+func TestAuthMiddleware_NoIdentityKeyIsTheAppsMisconfiguration(t *testing.T) {
+	t.Setenv("LOCALITAS_API_TOKEN", testAPIToken)
+	var logged bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	handler := AuthMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	call := func(token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/api/items", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+	good := makeToken("u1", "test@example.com", "write")
+	keyless := func() {
+		if err := SetIdentityPublicKeys(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(restoreTestIdentity)
+
+	if w := call(good); w.Code != http.StatusOK {
+		t.Fatalf("with the key: %d %s", w.Code, w.Body)
+	}
+	keyless()
+	for range 3 {
+		w := call(good)
+		var body struct {
+			Error string `json:"error"`
+		}
+		if w.Code != http.StatusServiceUnavailable || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+			t.Fatalf("with no key: %d %s, want 503 and a JSON error", w.Code, w.Body)
+		}
+		if !strings.Contains(body.Error, "LOCALITAS_IDENTITY_PUBLIC_KEY") || strings.Contains(body.Error, "invalid token") {
+			t.Fatalf("with no key the app answers %q; want it to name the missing LOCALITAS_IDENTITY_PUBLIC_KEY", body.Error)
+		}
+		if strings.Contains(w.Body.String(), testAPIToken) {
+			t.Fatalf("the answer holds the app's token: %s", w.Body)
+		}
+	}
+	if n := strings.Count(logged.String(), "LOCALITAS_IDENTITY_PUBLIC_KEY"); n != 1 {
+		t.Fatalf("the app logged the missing key %d times over 3 requests, want once:\n%s", n, logged.String())
+	}
+	if strings.Contains(logged.String(), testAPIToken) {
+		t.Fatalf("the log holds the app's token:\n%s", logged.String())
+	}
+
+	restoreTestIdentity()
+	if w := call(good); w.Code != http.StatusOK {
+		t.Fatalf("with the key back: %d %s", w.Code, w.Body)
+	}
+	forged := signEd25519(make([]byte, 32), TokenInfo{UserID: "alice", ExpiresAt: time.Now().Add(time.Minute).Unix()})
+	if w := call(forged); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "invalid token") {
+		t.Fatalf("a forged token to an app holding the key: %d %s, want 401 invalid token", w.Code, w.Body)
+	}
+	keyless()
+	call(good)
+	if n := strings.Count(logged.String(), "LOCALITAS_IDENTITY_PUBLIC_KEY"); n != 2 {
+		t.Fatalf("the key lost again after a verified token is logged again: %d lines, want 2", n)
 	}
 }
 
