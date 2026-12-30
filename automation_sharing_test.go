@@ -99,3 +99,71 @@ func TestSharing_CallsCoresRoutes(t *testing.T) {
 		t.Fatal("refused shares reached core")
 	}
 }
+
+// A group's grant and a transfer send core what it takes at the routes it
+// serves: ShareGroup a group_id and no user_id, UnshareGroup the group's
+// route, escaped, Transfer the new owner; a refused transfer is an
+// *APIError, and one naming no one is not sent.
+func TestSharing_GroupsAndTransferCallCoresRoutes(t *testing.T) {
+	var mu sync.Mutex
+	var sent []string
+	record := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			sent = append(sent, strings.TrimSpace(r.Method+" "+r.URL.RequestURI()+" "+string(raw)))
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			io.WriteString(w, body)
+		}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /apps/automation/api/automations/{id}/shares", record(http.StatusCreated,
+		`{"automation_id":"auto_1","owner_id":"alice","shares":[{"group_id":"family","name":"Family","level":"write","created_at":"2026-12-29T10:00:00Z"}]}`))
+	mux.HandleFunc("DELETE /apps/automation/api/automations/{id}/shares/groups/{group}", record(http.StatusNoContent, ""))
+	mux.HandleFunc("POST /apps/automation/api/automations/{id}/transfer", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("id") == "auto_busy" {
+			record(http.StatusConflict, `{"error":"cannot transfer now: a run of it is going"}`)(w, r)
+			return
+		}
+		record(http.StatusOK, `{"automation_id":"auto_1","owner_id":"bob","previous_owner_id":"alice"}`)(w, r)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	a := New(srv.URL).Automation()
+	ctx := context.Background()
+
+	got, err := a.ShareGroup(ctx, "auto_1", "family", ShareWrite)
+	if err != nil || len(got.Shares) != 1 || got.Shares[0].GroupID != "family" || got.Shares[0].UserID != "" || got.Shares[0].Name != "Family" {
+		t.Fatalf("share with a group: %+v %v", got, err)
+	}
+	if _, err := a.ShareGroup(ctx, "auto_1", "", ShareWrite); err == nil {
+		t.Fatal("a group share naming no group was sent")
+	}
+	if err := a.UnshareGroup(ctx, "auto_1", "fam ily"); err != nil {
+		t.Fatalf("unshare the group: %v", err)
+	}
+	moved, err := a.Transfer(ctx, "auto_1", "bob")
+	if err != nil || *moved != (AutomationTransfer{AutomationID: "auto_1", OwnerID: "bob", PreviousOwnerID: "alice"}) {
+		t.Fatalf("transfer: %+v %v", moved, err)
+	}
+	var apiErr *APIError
+	if _, err := a.Transfer(ctx, "auto_busy", "bob"); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict {
+		t.Fatalf("a refused transfer: %v, want a 409 APIError", err)
+	}
+	if _, err := a.Transfer(ctx, "auto_1", ""); err == nil {
+		t.Fatal("a transfer naming no one was sent")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{
+		`POST /apps/automation/api/automations/auto_1/shares {"group_id":"family","level":"write"}`,
+		`DELETE /apps/automation/api/automations/auto_1/shares/groups/fam%20ily`,
+		`POST /apps/automation/api/automations/auto_1/transfer {"user_id":"bob"}`,
+		`POST /apps/automation/api/automations/auto_busy/transfer {"user_id":"bob"}`,
+	}
+	if strings.Join(sent, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("sent:\n%s\nwant:\n%s", strings.Join(sent, "\n"), strings.Join(want, "\n"))
+	}
+}
