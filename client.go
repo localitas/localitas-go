@@ -715,6 +715,33 @@ type UserSummary struct {
 	ID    string `json:"id"`
 	Email string `json:"email"`
 	Name  string `json:"name"`
+	// DisabledAt is when an admin disabled the person (Unix seconds), 0
+	// while they are enabled.
+	DisabledAt int64 `json:"disabled_at,omitempty"`
+}
+
+// DisableUser disables userID (admin only): they sign in through no door
+// (their sessions are ended, their API tokens refused) and their
+// automations do not run, until EnableUser; recorded in the audit log.
+// Refused (409) for the caller themselves, the last enabled admin, no such
+// person and one disabled already.
+func (c *Client) DisableUser(ctx context.Context, userID string) (*UserSummary, error) {
+	var out UserSummary
+	if err := c.do(ctx, "POST", "/api/users/"+url.PathEscape(userID)+"/disable", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// EnableUser enables userID again (admin only): they sign in again, their
+// API tokens work again and their automations that were on run again.
+// Refused (409) for no such person and one not disabled.
+func (c *Client) EnableUser(ctx context.Context, userID string) (*UserSummary, error) {
+	var out UserSummary
+	if err := c.do(ctx, "POST", "/api/users/"+url.PathEscape(userID)+"/enable", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // ListUsers returns all users in the system.
