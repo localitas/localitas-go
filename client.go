@@ -627,8 +627,10 @@ func (c *Client) ListAccessibleResources(ctx context.Context, app, resourceType 
 
 // The ...AsUser methods let an app backend act for the user making a request.
 // App backends reach core with core's own system token, whose identity is not
-// that user, so the user is passed explicitly. They require an admin-scoped
-// token.
+// that user, so the user is passed explicitly. Core admits them from its own
+// system token alone: a person's token, an admin's too, is refused with 403,
+// as an admin acting as another person could add themselves to that person's
+// resources.
 
 // SetResourceOwnerAsUser records userID as the owner of a resource a backend
 // created for them. It fails with a 409 when another user owns it.
