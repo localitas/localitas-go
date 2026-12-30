@@ -83,6 +83,47 @@ func (a *AutomationClient) CreateBackfill(ctx context.Context, automationID stri
 	return &b, nil
 }
 
+// The actions of a backfill dry run's slot: a new run, or a run its
+// reprocess runs again.
+const (
+	BackfillDryRunCreate    = "create"
+	BackfillDryRunReprocess = "reprocess"
+)
+
+// BackfillDryRunSlot is one slot a backfill would act on: its logical time,
+// the node its run belongs to (a job every node runs), and Action; RunID is
+// the run a reprocess would run again.
+type BackfillDryRunSlot struct {
+	LogicalTime time.Time `json:"logical_time"`
+	Node        string    `json:"node,omitempty"`
+	Action      string    `json:"action"`
+	RunID       string    `json:"run_id,omitempty"`
+}
+
+// BackfillDryRun is what a backfill would do (Airflow's backfill dry run):
+// Slots in the order its runs would be made, Total of them, and Skipped,
+// the runs of its range it would leave as they are.
+type BackfillDryRun struct {
+	AutomationID string               `json:"automation_id"`
+	From         time.Time            `json:"from"`
+	To           time.Time            `json:"to"`
+	Reprocess    string               `json:"reprocess"`
+	Reverse      bool                 `json:"reverse"`
+	Slots        []BackfillDryRunSlot `json:"slots"`
+	Total        int                  `json:"total"`
+	Skipped      int                  `json:"skipped"`
+}
+
+// DryRunBackfill says what CreateBackfill would do with req, making
+// nothing; it refuses what a backfill refuses (but a backfill already open).
+func (a *AutomationClient) DryRunBackfill(ctx context.Context, automationID string, req BackfillRequest) (*BackfillDryRun, error) {
+	var d BackfillDryRun
+	if err := a.client.do(ctx, "POST", "/apps/automation/api/automations/"+url.PathEscape(automationID)+"/backfills/dry_run", req, &d); err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
 // ListBackfills lists automationID's newest backfills, with their progress.
 func (a *AutomationClient) ListBackfills(ctx context.Context, automationID string) ([]Backfill, error) {
 	var out []Backfill

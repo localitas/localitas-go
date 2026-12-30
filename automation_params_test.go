@@ -225,7 +225,7 @@ func TestAutomationParams_TriggerWithConfAndKeyThroughTheSDK(t *testing.T) {
 	if err != nil || done.Status != "completed" {
 		t.Fatalf("run: %+v %v", done, err)
 	}
-	if sent := ep.sent(); len(sent) != 1 || sent[0] != `{"city":"Lyon","days":"7","by":"manual"}` {
+	if sent := ep.sent(); len(sent) != 1 || sent[0] != `{"city":"Lyon","days":7,"by":"manual"}` {
 		t.Fatalf("the task received %v", sent)
 	}
 }
