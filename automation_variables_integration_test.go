@@ -71,7 +71,9 @@ func TestAutomationVariables_ThroughTheSDK(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = n1.do(context.Background(), "DELETE", "/apps/automation/api/automations/"+auto.ID, nil, nil) })
+	t.Cleanup(func() {
+		_ = n1.do(context.Background(), "DELETE", "/apps/automation/api/automations/"+auto.ID, nil, nil)
+	})
 	runOnce := func(want string) {
 		t.Helper()
 		run, err := n2.Automation().Trigger(ctx, auto.ID)
