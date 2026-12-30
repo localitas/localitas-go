@@ -88,7 +88,11 @@ func TestAutomationWebhook_ThroughTheSDK(t *testing.T) {
 	}
 	pushRun, err := n1.Automation().WaitForRun(ctx, pushed.RunID)
 	p, ok := WebhookPayloadOf(pushRun)
-	if err != nil || !ok || string(p.Body) != string(push) || p.Headers["x_github_event"] != "push" || p.Headers["x_github_delivery"] != "sdk-go-delivery" {
+	var body bytes.Buffer
+	if ok {
+		ok = json.Compact(&body, p.Body) == nil
+	}
+	if err != nil || !ok || body.String() != string(push) || p.Headers["x_github_event"] != "push" || p.Headers["x_github_delivery"] != "sdk-go-delivery" {
 		t.Fatalf("the push's run: %+v %v, want its body and GitHub's headers", pushRun, err)
 	}
 	if _, signed := p.Headers["x_hub_signature_256"]; signed || strings.Contains(string(pushRun.EventData), made.Secret) {
