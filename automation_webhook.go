@@ -15,13 +15,19 @@ import (
 // signature.
 const WebhookSignatureHeader = "Localitas-Signature"
 
+// GitHubSignatureHeader carries a webhook request's signature in GitHub's
+// format, which core also takes.
+const GitHubSignatureHeader = "X-Hub-Signature-256"
+
 // Webhook is an automation's webhook as its owner reads it: whether it is
-// on and the URL to post to. It never carries the secret.
+// on, the URL to post to, and until when the secret a rotation replaced is
+// still accepted. It never carries a secret.
 type Webhook struct {
-	AutomationID    string `json:"automation_id"`
-	Enabled         bool   `json:"enabled"`
-	URL             string `json:"url,omitempty"`
-	SignatureHeader string `json:"signature_header"`
+	AutomationID            string     `json:"automation_id"`
+	Enabled                 bool       `json:"enabled"`
+	URL                     string     `json:"url,omitempty"`
+	SignatureHeader         string     `json:"signature_header"`
+	PreviousSecretExpiresAt *time.Time `json:"previous_secret_expires_at,omitempty"`
 }
 
 // WebhookSecret is the answer to enabling or rotating a webhook, the one
@@ -53,12 +59,28 @@ func (a *AutomationClient) EnableWebhook(ctx context.Context, automationID strin
 	return &out, nil
 }
 
+// rotateWebhookRequest is a rotation's body.
+type rotateWebhookRequest struct {
+	ExpirePrevious bool `json:"expire_previous"`
+}
+
 // RotateWebhook gives automationID's webhook a new secret, shown this once;
-// requests signed with the old one are refused from now on. One that is
-// off is refused (409).
+// requests signed with the old one are still accepted until the answer's
+// PreviousSecretExpiresAt (core.apps.automation.webhook_rotation_overlap),
+// so senders can move to the new one. One that is off is refused (409).
 func (a *AutomationClient) RotateWebhook(ctx context.Context, automationID string) (*WebhookSecret, error) {
+	return a.rotateWebhook(ctx, automationID, false)
+}
+
+// RotateWebhookExpiring gives automationID's webhook a new secret, shown
+// this once, and refuses the old one from now on: for a secret that leaked.
+func (a *AutomationClient) RotateWebhookExpiring(ctx context.Context, automationID string) (*WebhookSecret, error) {
+	return a.rotateWebhook(ctx, automationID, true)
+}
+
+func (a *AutomationClient) rotateWebhook(ctx context.Context, automationID string, expirePrevious bool) (*WebhookSecret, error) {
 	var out WebhookSecret
-	if err := a.client.do(ctx, "POST", webhookPath(automationID, "/rotate"), nil, &out); err != nil {
+	if err := a.client.do(ctx, "POST", webhookPath(automationID, "/rotate"), rotateWebhookRequest{ExpirePrevious: expirePrevious}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -96,4 +118,13 @@ func WebhookSignature(secret string, at time.Time, body []byte) string {
 // no token.
 func SignWebhook(req *http.Request, secret string, body []byte) {
 	req.Header.Set(WebhookSignatureHeader, WebhookSignature(secret, time.Now(), body))
+}
+
+// GitHubWebhookSignature is the X-Hub-Signature-256 value GitHub sends for
+// body signed with secret: sha256=<hex HMAC-SHA256 of the body>. It has no
+// timestamp, so core keys its run by the signature alone.
+func GitHubWebhookSignature(secret string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }

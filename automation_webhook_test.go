@@ -42,6 +42,64 @@ func TestWebhookSignature_IsTheHelpsRecipe(t *testing.T) {
 	}
 }
 
+// GitHubWebhookSignature is GitHub's: their docs' test values
+// (docs.github.com, "Validating webhook deliveries") sign as they say.
+func TestGitHubWebhookSignature_IsGitHubs(t *testing.T) {
+	got := GitHubWebhookSignature("It's a Secret to Everybody", []byte("Hello, World!"))
+	if want := "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"; got != want {
+		t.Fatalf("GitHubWebhookSignature = %s, want %s", got, want)
+	}
+	if GitHubWebhookSignature("It's a Secret to Everybody", []byte("Hello, World?")) == got {
+		t.Fatal("another body signs the same")
+	}
+}
+
+// RotateWebhook sends expire_previous false and reads until when the old
+// secret is kept; RotateWebhookExpiring sends it true; a refusal is an
+// *APIError.
+func TestRotateWebhook_SendsWhetherTheOldSecretExpires(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /apps/automation/api/automations/{id}/webhook/rotate", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.PathValue("id") == "off" {
+			w.WriteHeader(http.StatusConflict)
+			io.WriteString(w, `{"error":"the webhook is off: enable it first"}`)
+			return
+		}
+		if strings.Contains(string(b), `"expire_previous":true`) {
+			io.WriteString(w, `{"automation_id":"auto_1","enabled":true,"signature_header":"Localitas-Signature","secret":"lcwh_three"}`)
+			return
+		}
+		io.WriteString(w, `{"automation_id":"auto_1","enabled":true,"signature_header":"Localitas-Signature","previous_secret_expires_at":"2026-12-30T10:00:01Z","secret":"lcwh_two"}`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	a := New(srv.URL).Automation()
+	ctx := context.Background()
+
+	kept, err := a.RotateWebhook(ctx, "auto_1")
+	if err != nil || kept.Secret != "lcwh_two" || kept.PreviousSecretExpiresAt == nil || !kept.PreviousSecretExpiresAt.Equal(time.Date(2026, 12, 30, 10, 0, 1, 0, time.UTC)) {
+		t.Fatalf("RotateWebhook: %+v %v", kept, err)
+	}
+	expired, err := a.RotateWebhookExpiring(ctx, "auto_1")
+	if err != nil || expired.Secret != "lcwh_three" || expired.PreviousSecretExpiresAt != nil {
+		t.Fatalf("RotateWebhookExpiring: %+v %v", expired, err)
+	}
+	var apiErr *APIError
+	if _, err := a.RotateWebhookExpiring(ctx, "off"); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict {
+		t.Fatalf("RotateWebhookExpiring of an off webhook: %v, want a 409 *APIError", err)
+	}
+	if want := `{"expire_previous":false}|{"expire_previous":true}|{"expire_previous":true}`; strings.Join(bodies, "|") != want {
+		t.Fatalf("rotation bodies %v, want %s", bodies, want)
+	}
+}
+
 // The webhook calls reach core's routes and read its answers: the secret
 // from enable and rotate, the webhook without one, a refusal as an
 // *APIError.

@@ -50,9 +50,10 @@ Subcommands:
   backfill cancel|pause|unpause <backfill>
                                      Cancel (its runs not started end), pause or unpause a backfill
   webhook enable|rotate <automation> Turn the automation's webhook on, or give it a new secret: prints its URL
-                                     and the secret, shown this once
-  webhook disable <automation>       Turn the webhook off: its secret is deleted
-  webhook url <automation>           The URL to post to
+                                     and the secret, shown this once. A rotation keeps the old secret accepted
+                                     for a while (it says until when); --expire-previous refuses it at once
+  webhook disable <automation>       Turn the webhook off: its secrets are deleted
+  webhook url <automation>           The URL to post to, and until when a rotated-out secret is still accepted
   assets ls                          Your assets
   assets create <name> [--uri URI] [--kind data|file|folder] [--ref ID]
                                      Make an asset (a file or folder asset names its managed file or folder by ID)
@@ -87,6 +88,9 @@ type controlFlags struct {
 	maxActiveRuns                                        *int
 	downstream, upstream, onlyFailed, past, futr, latest bool
 	reverse                                              bool
+	// expirePrevious is --expire-previous: a webhook's rotation refuses the
+	// old secret at once.
+	expirePrevious bool
 	// mapIndex is --map-index, a mapped task's instance; nil when not given.
 	mapIndex *int
 	// An approval's answer (automation_approvals.go).
@@ -143,6 +147,8 @@ func parseControlFlags(args []string) (controlFlags, error) {
 			}
 		case "--reverse":
 			f.reverse = true
+		case "--expire-previous":
+			f.expirePrevious = true
 		case "--limit":
 			var v string
 			if v, err = value(); err == nil {
@@ -384,8 +390,8 @@ func automationCommand(ctx context.Context, c *client.Client, args []string, out
 		return nil
 	case args[0] == "backfill" && len(f.args) == 2:
 		return backfillCommand(ctx, a, f, out)
-	case args[0] == "webhook" && len(f.args) == 2:
-		return webhookCommand(ctx, a, f.args[0], f.args[1], out)
+	case args[0] == "webhook" && len(f.args) == 2 && (!f.expirePrevious || f.args[0] == "rotate"):
+		return webhookCommand(ctx, a, f.args[0], f.args[1], f.expirePrevious, out)
 	case args[0] == "approvals" && len(f.args) >= 1:
 		return approvalsCommand(ctx, a, f, out)
 	}
@@ -472,15 +478,20 @@ func assetsCommand(ctx context.Context, c *client.Client, args []string, out io.
 
 // webhookCommand turns an automation's webhook on, rotates or disables it,
 // or shows its URL. The secret is printed by enable and rotate, the only
-// time core shows it.
-func webhookCommand(ctx context.Context, a *client.AutomationClient, action, automationID string, out io.Writer) error {
+// time core shows it; a rotation says until when the old one is kept, or,
+// with expirePrevious, refuses it at once.
+func webhookCommand(ctx context.Context, a *client.AutomationClient, action, automationID string, expirePrevious bool, out io.Writer) error {
 	var made *client.WebhookSecret
 	var err error
 	switch action {
 	case "enable":
 		made, err = a.EnableWebhook(ctx, automationID)
 	case "rotate":
-		made, err = a.RotateWebhook(ctx, automationID)
+		if expirePrevious {
+			made, err = a.RotateWebhookExpiring(ctx, automationID)
+		} else {
+			made, err = a.RotateWebhook(ctx, automationID)
+		}
 	case "disable":
 		if err := a.DisableWebhook(ctx, automationID); err != nil {
 			return err
@@ -497,6 +508,7 @@ func webhookCommand(ctx context.Context, a *client.AutomationClient, action, aut
 			return nil
 		}
 		fmt.Fprintln(out, info.URL)
+		printPreviousSecret(out, info.PreviousSecretExpiresAt)
 		return nil
 	default:
 		return errAutomationUsage
@@ -504,8 +516,22 @@ func webhookCommand(ctx context.Context, a *client.AutomationClient, action, aut
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "URL:    %s\nSecret: %s\nKeep the secret now: it is not shown again. Sign each request with the header\n%s: t=<unix seconds>,v1=<hex HMAC-SHA256 of \"<t>.<body>\" with the secret>.\n", made.URL, made.Secret, made.SignatureHeader)
+	fmt.Fprintf(out, "URL:    %s\nSecret: %s\nKeep the secret now: it is not shown again. Sign each request with the header\n%s: t=<unix seconds>,v1=<hex HMAC-SHA256 of \"<t>.<body>\" with the secret>,\nor GitHub's way, %s: sha256=<hex HMAC-SHA256 of the body with the secret>.\n", made.URL, made.Secret, made.SignatureHeader, client.GitHubSignatureHeader)
+	if action == "rotate" {
+		if made.PreviousSecretExpiresAt == nil {
+			fmt.Fprintln(out, "The previous secret is refused from now on.")
+		}
+		printPreviousSecret(out, made.PreviousSecretExpiresAt)
+	}
 	return nil
+}
+
+// printPreviousSecret says until when a webhook's rotated-out secret is
+// still accepted, when it is.
+func printPreviousSecret(out io.Writer, until *time.Time) {
+	if until != nil {
+		fmt.Fprintf(out, "The previous secret is still accepted until %s.\n", until.UTC().Format(time.RFC3339))
+	}
 }
 
 func printDiff(out io.Writer, d *client.VersionDiff) {
