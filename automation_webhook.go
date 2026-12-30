@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -35,6 +36,28 @@ type Webhook struct {
 type WebhookSecret struct {
 	Webhook
 	Secret string `json:"secret"`
+}
+
+// WebhookPayload is what a run its webhook started carries as its
+// EventData, and its tasks read as {{event.body.<field>}} and
+// {{event.headers.<name>}}: the request's JSON body (null when empty) and
+// the headers that say what the delivery is, keyed in lower case with - as
+// _ (content_type, idempotency_key, x_github_event, x_github_delivery,
+// x_gitlab_event, webhook_id, …). No signature, token or cookie header is
+// ever in it. Its params are their defaults.
+type WebhookPayload struct {
+	Body    json.RawMessage   `json:"body"`
+	Headers map[string]string `json:"headers"`
+}
+
+// WebhookPayloadOf is the request run carries when its webhook started it;
+// false for any other run.
+func WebhookPayloadOf(run *AutomationRun) (WebhookPayload, bool) {
+	var p WebhookPayload
+	if run == nil || run.TriggeredBy != "webhook" || json.Unmarshal(run.EventData, &p) != nil || p.Headers == nil {
+		return WebhookPayload{}, false
+	}
+	return p, true
 }
 
 // WebhookRun answers a webhook request that started, or had started, a

@@ -516,7 +516,7 @@ func webhookCommand(ctx context.Context, a *client.AutomationClient, action, aut
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "URL:    %s\nSecret: %s\nKeep the secret now: it is not shown again. Sign each request with the header\n%s: t=<unix seconds>,v1=<hex HMAC-SHA256 of \"<t>.<body>\" with the secret>,\nor GitHub's way, %s: sha256=<hex HMAC-SHA256 of the body with the secret>.\n", made.URL, made.Secret, made.SignatureHeader, client.GitHubSignatureHeader)
+	fmt.Fprintf(out, "URL:    %s\nSecret: %s\nKeep the secret now: it is not shown again. Sign each request with the header\n%s: t=<unix seconds>,v1=<hex HMAC-SHA256 of \"<t>.<body>\" with the secret>,\nor GitHub's way, %s: sha256=<hex HMAC-SHA256 of the body with the secret>.\nIts runs carry the request: tasks read {{event.body.<field>}} and {{event.headers.<name>}} (x_github_event, …).\n", made.URL, made.Secret, made.SignatureHeader, client.GitHubSignatureHeader)
 	if action == "rotate" {
 		if made.PreviousSecretExpiresAt == nil {
 			fmt.Fprintln(out, "The previous secret is refused from now on.")

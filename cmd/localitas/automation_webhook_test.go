@@ -112,7 +112,7 @@ func TestAutomationCommand_Webhook(t *testing.T) {
 		t.Fatalf("rotate an off webhook: %v, want core's refusal", err)
 	}
 	out, err := run("webhook", "enable", "auto_1")
-	if err != nil || !strings.Contains(out, "URL:    https://h/apps/automation/hooks/auto_1") || !strings.Contains(out, "Secret: lcwh_secret_1") || !strings.Contains(out, "not shown again") {
+	if err != nil || !strings.Contains(out, "URL:    https://h/apps/automation/hooks/auto_1") || !strings.Contains(out, "Secret: lcwh_secret_1") || !strings.Contains(out, "not shown again") || !strings.Contains(out, "{{event.body.<field>}}") {
 		t.Fatalf("enable: %q %v", out, err)
 	}
 	var apiErr *client.APIError

@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -51,6 +52,26 @@ func TestGitHubWebhookSignature_IsGitHubs(t *testing.T) {
 	}
 	if GitHubWebhookSignature("It's a Secret to Everybody", []byte("Hello, World?")) == got {
 		t.Fatal("another body signs the same")
+	}
+}
+
+// WebhookPayloadOf reads the request a webhook's run carries, and nothing
+// from a run anything else started.
+func TestWebhookPayloadOf_ReadsAWebhookRunsRequest(t *testing.T) {
+	run := &AutomationRun{TriggeredBy: "webhook", EventData: json.RawMessage(`{"body":{"ref":"refs/heads/main"},"headers":{"x_github_event":"push"}}`)}
+	p, ok := WebhookPayloadOf(run)
+	if !ok || string(p.Body) != `{"ref":"refs/heads/main"}` || p.Headers["x_github_event"] != "push" {
+		t.Fatalf("WebhookPayloadOf = %+v %v", p, ok)
+	}
+	for _, other := range []*AutomationRun{
+		nil,
+		{TriggeredBy: "manual", EventData: run.EventData},
+		{TriggeredBy: "webhook", EventData: json.RawMessage(`{"city":"Lyon"}`)},
+		{TriggeredBy: "webhook"},
+	} {
+		if p, ok := WebhookPayloadOf(other); ok {
+			t.Fatalf("WebhookPayloadOf(%+v) = %+v, want none", other, p)
+		}
 	}
 }
 

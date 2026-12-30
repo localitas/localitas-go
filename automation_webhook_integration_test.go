@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -76,8 +77,22 @@ func TestAutomationWebhook_ThroughTheSDK(t *testing.T) {
 		t.Fatalf("the webhook's run: %+v %v, want completed by webhook", run, err)
 	}
 
-	if code, out := postGitHubWebhook(t, n2url, auto.ID, made.Secret, []byte(`{}`)); code != http.StatusAccepted {
-		t.Fatalf("signed GitHub's way: %d %s, want 202", code, out)
+	if p, ok := WebhookPayloadOf(run); !ok || string(p.Body) != `{}` || p.Headers["content_type"] != "application/json" {
+		t.Fatalf("the webhook's run carries %s, want the request", run.EventData)
+	}
+	push := []byte(`{"ref":"refs/heads/main","repository":{"full_name":"octo/hello"},"commits":[],"pusher":{"name":"octo"}}`)
+	code, out = postGitHubWebhook(t, n2url, auto.ID, made.Secret, push)
+	var pushed WebhookRun
+	if code != http.StatusAccepted || json.Unmarshal(out, &pushed) != nil {
+		t.Fatalf("a push signed GitHub's way: %d %s, want 202", code, out)
+	}
+	pushRun, err := n1.Automation().WaitForRun(ctx, pushed.RunID)
+	p, ok := WebhookPayloadOf(pushRun)
+	if err != nil || !ok || string(p.Body) != string(push) || p.Headers["x_github_event"] != "push" || p.Headers["x_github_delivery"] != "sdk-go-delivery" {
+		t.Fatalf("the push's run: %+v %v, want its body and GitHub's headers", pushRun, err)
+	}
+	if _, signed := p.Headers["x_hub_signature_256"]; signed || strings.Contains(string(pushRun.EventData), made.Secret) {
+		t.Fatalf("a signature reached the run: %s", pushRun.EventData)
 	}
 	if code, out := postGitHubWebhook(t, n2url, auto.ID, made.Secret+"x", []byte(`{}`)); code != http.StatusUnauthorized {
 		t.Fatalf("signed GitHub's way with another secret: %d %s, want 401", code, out)
@@ -128,6 +143,8 @@ func postGitHubWebhook(t *testing.T, base, automationID, secret string, body []b
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(GitHubSignatureHeader, GitHubWebhookSignature(secret, body))
+	req.Header.Set("X-GitHub-Event", "push")
+	req.Header.Set("X-GitHub-Delivery", "sdk-go-delivery")
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
 		t.Fatal(err)
