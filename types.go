@@ -38,7 +38,6 @@ type Table struct {
 	ID         string            `json:"id"`
 	DatabaseID string            `json:"database_id"`
 	Name       string            `json:"name"`
-	Engine     string            `json:"engine"`
 	Columns    []Column          `json:"columns"`
 	Variables  map[string]string `json:"variables"`
 	RowCount   int64             `json:"row_count"`
