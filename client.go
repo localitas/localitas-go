@@ -146,8 +146,17 @@ const responseHeaderTimeout = 5 * time.Minute
 // its own with WithHTTPClient.
 var defaultHTTPClient = newDefaultHTTPClient(responseHeaderTimeout)
 
+// newDefaultHTTPClient keeps idle as many connections to core as its pool
+// keeps at all (MaxIdleConns, 100; each closed after IdleConnTimeout, 90 s):
+// every call goes to one host, and Go's default keeps 2 a host
+// (DefaultMaxIdleConnsPerHost), so the third of three calls at once closed
+// its connection as it ended, a socket in TIME_WAIT per call
+// (golang/go#13801); four goroutines querying core ran a machine out of
+// ephemeral ports. Envoy bounds its pool by connections, not idle ones a
+// host; nginx keeps 32 idle upstream connections a worker by default.
 func newDefaultHTTPClient(headerTimeout time.Duration) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = transport.MaxIdleConns
 	transport.ResponseHeaderTimeout = headerTimeout
 	return &http.Client{Transport: transport}
 }
