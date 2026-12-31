@@ -2,6 +2,7 @@ package client
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/url"
@@ -219,8 +220,10 @@ func (ps *PubSubWS) Ack(channel, group string, seq int64) {
 
 // On registers an event listener. Supported events: "connected",
 // "disconnected", "error", "reconnecting", "message", "published",
-// "subscribed", "unsubscribed", "acked". A "reconnecting" listener
-// receives a PubSubReconnect.
+// "subscribed", "unsubscribed", "acked", "signed_out". A "reconnecting"
+// listener receives a PubSubReconnect; a "signed_out" one a PubSubSignedOut,
+// when core closes the socket because the session or token it was opened
+// with has ended (CloseSignedOut): the client does not connect again.
 func (ps *PubSubWS) On(event string, callback func(interface{})) {
 	ps.mu.Lock()
 	ps.listeners[event] = append(ps.listeners[event], callback)
@@ -314,6 +317,16 @@ func (ps *PubSubWS) readLoop(conn *websocket.Conn) {
 
 	for {
 		_, data, err := conn.ReadMessage()
+		var closed *websocket.CloseError
+		if errors.As(err, &closed) && closed.Code == CloseSignedOut {
+			// The session or token it was opened with has ended: connecting
+			// again would be refused for as long as it tried.
+			ps.mu.Lock()
+			ps.intentionalClose = true
+			ps.mu.Unlock()
+			ps.emit("signed_out", PubSubSignedOut{Code: closed.Code, Reason: closed.Text})
+			return
+		}
 		if err != nil {
 			return
 		}
@@ -357,6 +370,18 @@ func (ps *PubSubWS) readLoop(conn *websocket.Conn) {
 			}
 		}
 	}
+}
+
+// CloseSignedOut is the close code of a socket core closed because the
+// session or token it was opened with has ended (signed out, revoked, its
+// person disabled): sign in again rather than connect again.
+const CloseSignedOut = 4401
+
+// PubSubSignedOut is what a "signed_out" listener receives: the close code
+// (CloseSignedOut) and core's reason.
+type PubSubSignedOut struct {
+	Code   int
+	Reason string
 }
 
 // PubSubReconnect is what a "reconnecting" listener receives: the attempt
