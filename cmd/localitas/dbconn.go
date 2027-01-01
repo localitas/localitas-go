@@ -23,7 +23,7 @@ const (
 )
 
 // unreachableError is a core the command could not find or reach: no
-// CORE_URL or core.env, or no answer at its address. Exit 4, as a core
+// CORE_URL and no node config, or no answer at its address. Exit 4, as a core
 // that answers 503, which could not serve the call now (its copy of the
 // catalog not confirmed current, say): the same command may succeed.
 type unreachableError struct{ err error }

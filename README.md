@@ -7,10 +7,28 @@ Localitas client written in Go
 go install github.com/localitas/localitas-go/cmd/localitas@latest
 ```
 
-It acts as whoever's token it has: `CORE_URL` and `LOCALITAS_API_TOKEN`, else
-this machine's core (`$LOCALITAS_HOME/core.env`, else `~/.localitas/core.env`),
-else the core whose config `--config <path>` names. Run `localitas` alone for
-every command.
+It acts as whoever's token it has: the node whose config `--config <path>`
+names, with the node's own token; else `CORE_URL` and `LOCALITAS_API_TOKEN`;
+else the node of `$LOCALITAS_HOME/config.yaml`, else `~/.localitas/config.yaml`.
+Run `localitas` alone for every command.
+
+### `localitas run`: run a command with the node's address and token
+
+```bash
+localitas run -- ./bin/my-app serve
+localitas --config ~/.localitas-dev/node-1/config-dev.yaml run -- go test ./...
+localitas run --for container -- docker run -e CORE_URL -e LOCALITAS_API_TOKEN my-app
+```
+
+An app takes core's address and its token from its environment alone
+(`client.Default()`): core sets `CORE_URL` and `LOCALITAS_API_TOKEN` for every
+app it starts, and `localitas run` sets them for any other process, from the
+node's config (`core.server.http_port`, `core.auth.api_token`, with the node's
+`LOCALITAS_CORE__SERVER__HTTP_PORT` and `LOCALITAS_CORE__AUTH__API_TOKEN` over
+them), as 1Password's `op run` and `doppler run` give a command its secrets.
+The command replaces `localitas`: it gets the signals, and its exit status is
+the run's. `--for container` gives the address a container on this machine
+reaches the node at.
 
 ### `localitas sql`: run SQL and exit
 
@@ -56,7 +74,7 @@ run.
 | 1 | A statement failed (or core failed it) |
 | 2 | Usage error |
 | 3 | The database does not exist or is not yours (401, 403, 404) |
-| 4 | Core not found (no `CORE_URL` and no `core.env`) or not answering |
+| 4 | Core not found (no `CORE_URL` and no node config) or not answering |
 
 Run on a terminal with no SQL, it says to use `localitas dbshell` and exits 2.
 

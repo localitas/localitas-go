@@ -12,6 +12,7 @@ import (
 	"time"
 
 	client "github.com/localitas/localitas-go"
+	"github.com/localitas/localitas-go/nodeconfig"
 	"github.com/localitas/localitas-go/sqlfunc"
 	sqlite3 "github.com/mattn/go-sqlite3"
 )
@@ -32,9 +33,14 @@ func init() {
 func main() {
 	args := os.Args[1:]
 
-	// Parse --config flag from anywhere in args
+	// Parse --config from anywhere in args up to a "--": what follows it is
+	// the command localitas run runs, with its own flags.
 	var filtered []string
 	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			filtered = append(filtered, args[i:]...)
+			break
+		}
 		if args[i] == "--config" && i+1 < len(args) {
 			configPath = args[i+1]
 			i++
@@ -170,11 +176,14 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
-	case "core-env":
-		if err := coreEnvCommand(args[1:], os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
+	case "run":
+		err := runCommand(configPath, args[1:])
+		if errors.Is(err, errRunUsage) {
+			fmt.Fprintf(os.Stderr, "Error: %v\n\n%s", err, runUsage)
+			os.Exit(2)
 		}
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
 	default:
 		printUsage()
 		os.Exit(1)
@@ -185,8 +194,9 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "Usage: localitas [--config <path>] <command>")
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Flags:")
-	fmt.Fprintln(os.Stderr, "  --config <path>      Config file of the core to reach, through the core.env it writes beside it")
-	fmt.Fprintln(os.Stderr, "                       (default: CORE_URL and LOCALITAS_API_TOKEN, else $LOCALITAS_HOME/core.env, else ~/.localitas/core.env)")
+	fmt.Fprintln(os.Stderr, "  --config <path>      The config file of the node to reach: its URL and its own API token")
+	fmt.Fprintln(os.Stderr, "                       (default: CORE_URL and LOCALITAS_API_TOKEN when set, else")
+	fmt.Fprintln(os.Stderr, "                       $LOCALITAS_HOME/config.yaml, else ~/.localitas/config.yaml)")
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Commands:")
 	fmt.Fprintln(os.Stderr, "  migrate new <name>   Create a new migration file")
@@ -217,9 +227,9 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "                       A database's migrations; run one's down SQL (localitas db for more)")
 	fmt.Fprintln(os.Stderr, "  db export|import     A whole database as a SQLite file, out or in as a new database")
 	fmt.Fprintln(os.Stderr, "  files copy|quota     Copy a managed file or folder; read or set storage quotas (localitas files for more)")
-	fmt.Fprintln(os.Stderr, "  core-env [--for native|container]")
-	fmt.Fprintln(os.Stderr, "                       Print CORE_URL and LOCALITAS_API_TOKEN of this machine's core, as a")
-	fmt.Fprintln(os.Stderr, "                       process here (native) or a container here (container) reaches it")
+	fmt.Fprintln(os.Stderr, "  run [--for native|container] -- <command> [args...]")
+	fmt.Fprintln(os.Stderr, "                       Run a command with the node's CORE_URL and LOCALITAS_API_TOKEN set, from")
+	fmt.Fprintln(os.Stderr, "                       its config; --for container gives the URL a container here reaches it at")
 }
 
 func printMigrateUsage() {
@@ -445,18 +455,27 @@ func coreClient(config string) (*client.Client, error) {
 	return client.New(u).WithToken(token), nil
 }
 
-// coreAddress is the URL and token of the core whose config file is at
-// config (the core.env it writes beside it), or without one what every
-// process uses (client.Default): an app's environment, else this machine's
-// core in $LOCALITAS_HOME or ~/.localitas.
+// coreAddress is the URL and token of the node whose config file is at
+// config; without one, what the environment gives (client.Default: an app
+// core started, or a command localitas run runs), else the node of the
+// default config file ($LOCALITAS_HOME/config.yaml, else
+// ~/.localitas/config.yaml).
 func coreAddress(config string) (string, string, error) {
-	if config != "" {
-		return client.CoreAt(filepath.Dir(config))
+	if config == "" {
+		c, err := client.Default()
+		if err == nil {
+			return c.BaseURL(), c.Token(), nil
+		}
+		if !errors.Is(err, client.ErrNoCoreURL) {
+			return "", "", err
+		}
+		config = nodeconfig.DefaultPath()
 	}
-	if _, err := client.Default(); err != nil {
-		return "", "", err
+	n, err := nodeconfig.Read(config, nil)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %v", client.ErrNoCoreURL, err)
 	}
-	return client.DefaultCoreURL(), client.DefaultToken(), nil
+	return n.URL, n.Token, nil
 }
 
 func detectAppName() string {

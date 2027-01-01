@@ -137,7 +137,7 @@ func ResetIdentityPublicKeys() {
 // systemToken is the API token core gave the app; core's automation calls
 // the app's cron and event routes with it.
 func systemToken() string {
-	return DefaultToken()
+	return resolveCore().token
 }
 
 // ownAppID is the ID core knows this app by: LOCALITAS_APP_ID, which core

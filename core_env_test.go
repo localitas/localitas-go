@@ -29,100 +29,19 @@ func newStandInCore(t *testing.T) *standInCore {
 	return f
 }
 
-// writeHomeCoreEnv writes the core.env a node writes in its home: the
-// environment core gives a process of its machine, as KEY=VALUE lines.
-func writeHomeCoreEnv(t *testing.T, home, body string) {
-	t.Helper()
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, "core.env"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// nativeRun is the environment of an app launchd starts on core's machine:
-// nothing tells it where core is but the home of that core.
-func nativeRun(t *testing.T, home string) {
-	t.Helper()
-	t.Setenv("CORE_URL", "")
-	t.Setenv("LOCALITAS_API_TOKEN", "")
-	t.Setenv("LOCALITAS_HOME", home)
-}
-
-// A natively run app reaches the core whose home it names, at the URL and
-// with the token that core wrote in core.env.
-func TestDefault_NativeRunReachesCoreThroughItsHome(t *testing.T) {
+// What core (or localitas run) put in the environment is where the app
+// reaches core and the token it calls with.
+func TestDefault_ReachesTheCoreItsEnvironmentNames(t *testing.T) {
 	core := newStandInCore(t)
-	home := t.TempDir()
-	writeHomeCoreEnv(t, home, "# written by localitas-core\nCORE_URL="+core.srv.URL+"\nLOCALITAS_API_TOKEN=lt_node\n")
-	nativeRun(t, home)
-
-	c, err := Default()
-	if err != nil {
-		t.Fatalf("Default() in a native run = %v, want the client of the core in %s", err, home)
-	}
-	if _, err := c.ListDatabases(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if got := <-core.calls; got != "/apps/data/api/databases Bearer lt_node" {
-		t.Fatalf("core got %q, want the call with the token core wrote", got)
-	}
-}
-
-// The flag defaults the apps build their client from (DefaultCoreURL,
-// DefaultToken) resolve as Default does.
-func TestDefaultCoreURLAndToken_NativeRunReadTheHome(t *testing.T) {
-	core := newStandInCore(t)
-	home := t.TempDir()
-	writeHomeCoreEnv(t, home, "CORE_URL="+core.srv.URL+"\nLOCALITAS_API_TOKEN=lt_node\n")
-	nativeRun(t, home)
-
-	if u := DefaultCoreURL(); u != core.srv.URL {
-		t.Fatalf("DefaultCoreURL = %q, want %q from core.env", u, core.srv.URL)
-	}
-	if tok := DefaultToken(); tok != "lt_node" {
-		t.Fatalf("DefaultToken = %q, want lt_node from core.env", tok)
-	}
-	if _, err := New(DefaultCoreURL()).WithToken(DefaultToken()).ListDatabases(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if got := <-core.calls; got != "/apps/data/api/databases Bearer lt_node" {
-		t.Fatalf("core got %q", got)
-	}
-}
-
-// Without LOCALITAS_HOME the home is ~/.localitas, where core keeps its
-// config by default.
-func TestDefault_HomeDefaultsToDotLocalitas(t *testing.T) {
-	core := newStandInCore(t)
-	user := t.TempDir()
-	writeHomeCoreEnv(t, filepath.Join(user, ".localitas"), "CORE_URL="+core.srv.URL+"\nLOCALITAS_API_TOKEN=lt_node\n")
-	nativeRun(t, "")
-	t.Setenv("HOME", user)
-
-	c, err := Default()
-	if err != nil {
-		t.Fatalf("Default() = %v, want the core in ~/.localitas", err)
-	}
-	if c.baseURL != core.srv.URL {
-		t.Fatalf("base URL %q, want %q", c.baseURL, core.srv.URL)
-	}
-}
-
-// What core put in the environment wins over the home's file: a container
-// (and a FaaS function) is told where core is by the core that started it.
-func TestDefault_EnvironmentWinsOverTheHome(t *testing.T) {
-	core := newStandInCore(t)
-	home := t.TempDir()
-	writeHomeCoreEnv(t, home, "CORE_URL=http://127.0.0.1:1\nLOCALITAS_API_TOKEN=lt_node\n")
-	t.Setenv("LOCALITAS_HOME", home)
 	t.Setenv("CORE_URL", core.srv.URL)
 	t.Setenv("LOCALITAS_API_TOKEN", "lt_container")
 
 	c, err := Default()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if c.BaseURL() != core.srv.URL || c.Token() != "lt_container" {
+		t.Fatalf("Default() = %q %q, want the environment's URL and token", c.BaseURL(), c.Token())
 	}
 	if _, err := c.ListDatabases(context.Background()); err != nil {
 		t.Fatal(err)
@@ -132,79 +51,110 @@ func TestDefault_EnvironmentWinsOverTheHome(t *testing.T) {
 	}
 }
 
-// With nothing configured, Default fails loudly, naming the variable and
-// the file it looked in; it never guesses an address.
-func TestDefault_NothingConfiguredNamesVariableAndFile(t *testing.T) {
+// A file a node once wrote in its home (core.env) is read no more: with
+// nothing in the environment, Default fails, naming the variable and
+// localitas run, even with such a file in the home.
+func TestDefault_ReadsNoFileOfTheHome(t *testing.T) {
 	home := t.TempDir()
-	nativeRun(t, home)
+	if err := os.WriteFile(filepath.Join(home, "core.env"), []byte("CORE_URL=http://127.0.0.1:1\nLOCALITAS_API_TOKEN=lt_node\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "config.yaml"), []byte("core:\n  auth:\n    api_token: lt_node\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LOCALITAS_HOME", home)
+	t.Setenv("HOME", home)
+	t.Setenv("CORE_URL", "")
+	t.Setenv("LOCALITAS_API_TOKEN", "")
+
 	_, err := Default()
 	if !errors.Is(err, ErrNoCoreURL) {
 		t.Fatalf("Default() = %v, want ErrNoCoreURL", err)
 	}
-	for _, want := range []string{"CORE_URL", filepath.Join(home, "core.env")} {
+	for _, want := range []string{"CORE_URL", "localitas run"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %s", err, want)
 		}
 	}
-	if u := DefaultCoreURL(); u != "" {
-		t.Fatalf("DefaultCoreURL = %q, want none rather than a guess", u)
+	if tok := systemToken(); tok != "" {
+		t.Fatalf("systemToken = %q, want none from a file", tok)
 	}
 }
 
-// A core.env naming something that is not core's http(s) URL is refused,
-// naming the file.
-func TestDefault_RefusesABadURLInTheHome(t *testing.T) {
-	home := t.TempDir()
-	writeHomeCoreEnv(t, home, "CORE_URL=localhost:8090\nLOCALITAS_API_TOKEN=lt_node\n")
-	nativeRun(t, home)
+// A URL with no token is refused naming the token's variable: the app
+// would be refused by core on every call.
+func TestDefault_URLWithoutATokenNamesTheVariable(t *testing.T) {
+	t.Setenv("CORE_URL", "http://127.0.0.1:1")
+	t.Setenv("LOCALITAS_API_TOKEN", "")
 	_, err := Default()
-	if err == nil || !strings.Contains(err.Error(), filepath.Join(home, "core.env")) {
-		t.Fatalf("Default() = %v, want an error naming %s", err, filepath.Join(home, "core.env"))
+	if err == nil || !strings.Contains(err.Error(), "LOCALITAS_API_TOKEN is not set") || !strings.Contains(err.Error(), "localitas run") {
+		t.Fatalf("Default() = %v, want an error naming LOCALITAS_API_TOKEN and localitas run", err)
 	}
 }
 
-// What a node writes is what a process of its machine reads: the file
-// WriteCoreEnv writes (private, whole) leads Default to that core.
-func TestWriteCoreEnv_IsWhatDefaultReads(t *testing.T) {
+// CoreURL is the environment's URL whether or not a token is set, and
+// fails as Default does without one or with a bad one.
+func TestCoreURL_NeedsNoToken(t *testing.T) {
+	t.Setenv("CORE_URL", "http://127.0.0.1:20190")
+	t.Setenv("LOCALITAS_API_TOKEN", "")
+	if u, err := CoreURL(); err != nil || u != "http://127.0.0.1:20190" {
+		t.Fatalf("CoreURL = %q %v, want the environment's URL", u, err)
+	}
+	t.Setenv("CORE_URL", "")
+	if _, err := CoreURL(); !errors.Is(err, ErrNoCoreURL) {
+		t.Fatalf("CoreURL without CORE_URL = %v, want ErrNoCoreURL", err)
+	}
+	t.Setenv("CORE_URL", "localhost:1")
+	if _, err := CoreURL(); err == nil || errors.Is(err, ErrNoCoreURL) || !strings.Contains(err.Error(), "localhost:1") {
+		t.Fatalf("CoreURL with a bad URL = %v, want an error naming it", err)
+	}
+}
+
+// A CORE_URL that is not core's http(s) URL is refused, naming it.
+func TestDefault_RefusesABadURL(t *testing.T) {
+	t.Setenv("CORE_URL", "localhost:8090")
+	t.Setenv("LOCALITAS_API_TOKEN", "lt_node")
+	_, err := Default()
+	if err == nil || !strings.Contains(err.Error(), `"localhost:8090"`) || !strings.Contains(err.Error(), "environment") {
+		t.Fatalf("Default() = %v, want an error naming the URL and where it came from", err)
+	}
+}
+
+// A client given no token has none to show; WithToken's is the one it
+// sends.
+func TestClient_TokenIsWhatItSends(t *testing.T) {
 	core := newStandInCore(t)
-	home := t.TempDir()
-	if err := WriteCoreEnv(home, core.srv.URL, "lt_node"); err != nil {
-		t.Fatal(err)
+	c := New(core.srv.URL + "/")
+	if c.Token() != "" || c.BaseURL() != core.srv.URL {
+		t.Fatalf("New = %q %q, want no token and the URL without its slash", c.BaseURL(), c.Token())
 	}
-	info, err := os.Stat(filepath.Join(home, CoreEnvFile))
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("%s is not private to its owner: %v %v", CoreEnvFile, info, err)
-	}
-	entries, _ := os.ReadDir(home)
-	if len(entries) != 1 {
-		t.Fatalf("home holds %d entries, want only %s", len(entries), CoreEnvFile)
-	}
-	nativeRun(t, home)
-	c, err := Default()
-	if err != nil {
-		t.Fatal(err)
-	}
+	c = c.WithToken("lt_app")
 	if _, err := c.ListDatabases(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-core.calls; got != "/apps/data/api/databases Bearer lt_node" {
-		t.Fatalf("core got %q", got)
-	}
-	u, tok, err := CoreAt(home)
-	if err != nil || u != core.srv.URL || tok != "lt_node" {
-		t.Fatalf("CoreAt = %q %q %v", u, tok, err)
+	if got := <-core.calls; got != "/apps/data/api/databases Bearer "+c.Token() {
+		t.Fatalf("core got %q, want the token Token shows", got)
 	}
 }
 
-// CoreEnv is the environment core gives an app it starts, with the same
-// names the file holds.
+// CoreEnv is the environment core gives an app it starts, with the names
+// Default reads.
 func TestCoreEnv_NamesWhatDefaultReads(t *testing.T) {
 	env := CoreEnv("http://host.docker.internal:9090", "lt_app")
 	if strings.Join(env, " ") != "CORE_URL=http://host.docker.internal:9090 LOCALITAS_API_TOKEN=lt_app" {
 		t.Fatalf("CoreEnv = %v", env)
 	}
-	if env := CoreEnv("http://core.test", ""); len(env) != 1 {
-		t.Fatalf("CoreEnv with no token = %v, want the URL only", env)
+	urlOnly := CoreEnv("http://core.test", "")
+	if len(urlOnly) != 1 {
+		t.Fatalf("CoreEnv with no token = %v, want the URL only", urlOnly)
+	}
+	for _, kv := range urlOnly {
+		k, v, _ := strings.Cut(kv, "=")
+		t.Setenv(k, v)
+	}
+	t.Setenv("LOCALITAS_API_TOKEN", "lt_app")
+	if c, err := Default(); err != nil || c.BaseURL() != "http://core.test" {
+		t.Fatalf("Default() over CoreEnv = %v", err)
 	}
 }
 
@@ -222,14 +172,5 @@ func TestContainerURL_LoopbackBecomesTheContainersHost(t *testing.T) {
 		if got := ContainerURL(in); got != want {
 			t.Errorf("ContainerURL(%q) = %q, want %q", in, got, want)
 		}
-	}
-}
-
-// A tool told a core's home that has no core.env fails naming the file.
-func TestCoreAt_MissingFileNamesIt(t *testing.T) {
-	home := t.TempDir()
-	_, _, err := CoreAt(home)
-	if !errors.Is(err, ErrNoCoreURL) || !strings.Contains(err.Error(), filepath.Join(home, CoreEnvFile)) {
-		t.Fatalf("CoreAt = %v, want ErrNoCoreURL naming the file", err)
 	}
 }
