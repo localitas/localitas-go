@@ -92,6 +92,24 @@ func TestDefault_URLWithoutATokenNamesTheVariable(t *testing.T) {
 	}
 }
 
+// CoreURL is the environment's URL whether or not a token is set, and
+// fails as Default does without one or with a bad one.
+func TestCoreURL_NeedsNoToken(t *testing.T) {
+	t.Setenv("CORE_URL", "http://127.0.0.1:20190")
+	t.Setenv("LOCALITAS_API_TOKEN", "")
+	if u, err := CoreURL(); err != nil || u != "http://127.0.0.1:20190" {
+		t.Fatalf("CoreURL = %q %v, want the environment's URL", u, err)
+	}
+	t.Setenv("CORE_URL", "")
+	if _, err := CoreURL(); !errors.Is(err, ErrNoCoreURL) {
+		t.Fatalf("CoreURL without CORE_URL = %v, want ErrNoCoreURL", err)
+	}
+	t.Setenv("CORE_URL", "localhost:1")
+	if _, err := CoreURL(); err == nil || errors.Is(err, ErrNoCoreURL) || !strings.Contains(err.Error(), "localhost:1") {
+		t.Fatalf("CoreURL with a bad URL = %v, want an error naming it", err)
+	}
+}
+
 // A CORE_URL that is not core's http(s) URL is refused, naming it.
 func TestDefault_RefusesABadURL(t *testing.T) {
 	t.Setenv("CORE_URL", "localhost:8090")

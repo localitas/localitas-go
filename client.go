@@ -60,6 +60,14 @@ func Default() (*Client, error) {
 	return New(base).WithToken(s.token), nil
 }
 
+// CoreURL is core's URL from the environment (CORE_URL), as Default reads
+// it, for a tool that reaches a node without acting on it (readiness needs
+// no token). It fails with ErrNoCoreURL when the variable is not set, and
+// names it when it is not an http(s) URL.
+func CoreURL() (string, error) {
+	return resolveCore().checkedURL()
+}
+
 // BaseURL is the core URL the client calls.
 func (c *Client) BaseURL() string { return c.baseURL }
 
