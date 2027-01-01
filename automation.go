@@ -195,8 +195,13 @@ type runOutcome struct {
 	IdempotencyKey string          `json:"idempotency_key,omitempty"`
 }
 
-// IdempotencyKeyHeader names the try core calls an app for:
-// "<run>/<task>/<try>", the same on every attempt of that call.
+// IdempotencyKeyHeader names one write across all its attempts. On a write
+// to core (WithIdempotencyKey), core applies it at most once: the same write
+// sent again is answered with its first answer (Idempotent-Replayed: true),
+// 409 while the first still runs, 422 for the key with another write; a key
+// is kept for core.idempotency.ttl (24h). On core's call to an app it names
+// the try core calls for: "<run>/<task>/<try>", the same on every attempt
+// of that call.
 const IdempotencyKeyHeader = "Idempotency-Key"
 
 // AsyncCall is the automation call an app answers asynchronously: its run,

@@ -978,6 +978,7 @@ func (c *Client) VaultImport1Password(ctx context.Context, filename string, data
 	if token := c.bearer(ctx); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	setIdempotencyKey(ctx, req)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
@@ -1254,6 +1255,7 @@ func (c *Client) sendRaw(ctx context.Context, method, path, contentType string, 
 			req.Header.Add(k, s)
 		}
 	}
+	setIdempotencyKey(ctx, req)
 
 	resp, err := c.http.Do(req)
 	if err != nil {
