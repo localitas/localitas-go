@@ -43,12 +43,34 @@ func TestBackupCommand_KeysAndPassphrase(t *testing.T) {
 	if !strings.Contains(out.String(), added[1]+"  passphrase") || strings.Contains(out.String(), "a passphrase for the CLI") {
 		t.Fatalf("keys:\n%s", out.String())
 	}
+	// A second passphrase, so the first is not the cluster's last slot
+	// (the last one stays).
+	out.Reset()
+	if err := backupCommand(ctx, c, []string{"add-passphrase", "--passphrase-file", file}, &out); err != nil {
+		t.Fatal(err)
+	}
+	second := regexp.MustCompile(`Passphrase slot (\S+) added`).FindStringSubmatch(out.String())
+	if second == nil {
+		t.Fatalf("add-passphrase printed:\n%s", out.String())
+	}
 	out.Reset()
 	if err := backupCommand(ctx, other, []string{"remove-key", added[1]}, &out); err != nil || !strings.Contains(out.String(), "opens nothing from now on") {
 		t.Fatalf("remove-key: %v\n%s", err, out.String())
 	}
 	if err := backupCommand(ctx, c, []string{"remove-key", added[1]}, &out); err == nil {
 		t.Fatal("removing the slot again was taken")
+	}
+	keys, err := c.BackupKeys(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = backupCommand(ctx, c, []string{"remove-key", second[1]}, &out)
+	if len(keys.Slots) == 1 {
+		if err == nil || !strings.Contains(err.Error(), "last key slot") {
+			t.Fatalf("removing the cluster's last slot: %v", err)
+		}
+	} else if err != nil {
+		t.Fatalf("remove the second passphrase: %v", err)
 	}
 	for _, bad := range [][]string{{}, {"kit", "--replaces"}, {"kit", "extra"}, {"add-passphrase", file}, {"remove-key"}, {"keys", "extra"}} {
 		if err := backupCommand(ctx, c, bad, &out); !errors.Is(err, errBackupUsage) {
