@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -209,5 +210,69 @@ func TestAutomationCommand_Backfill(t *testing.T) {
 	}
 	if err := automationCommand(ctx, c1, []string{"backfill", "create", auto.ID, "--max-active-runs", "-1"}, &out); err == nil {
 		t.Fatal("a negative max-active-runs was sent")
+	}
+}
+
+// automation backfill create --conf gives the backfill's runs params: a
+// conf the automation's params refuse is core's 400, through one node; one
+// they take is printed with the backfill, and show prints it through the
+// other node; each run of it stores the conf over the defaults.
+func TestAutomationCommand_BackfillConf(t *testing.T) {
+	ctx := context.Background()
+	c1 := client.New(integNodeURL(t, 1)).WithToken(integToken)
+	c2 := client.New(integNodeURL(t, 2)).WithToken(integToken)
+	ep := newHeldCalls(t)
+	close(ep.release)
+	name := fmt.Sprintf("cli_backfill_conf_%d", time.Now().UnixNano())
+	work := client.HTTPNode("work", client.StrategyAnyNode, client.HTTPNodeSettings{URL: ep.url + "/work", Method: "POST", MaxRetries: client.Count(0), TimeoutMs: 600000,
+		Body: json.RawMessage(`{"city":"{{params.city}}"}`)})
+	auto, err := c1.Automation().Create(ctx, client.CreateAutomationRequest{Name: name, TriggerType: "periodic", IsEnabled: true,
+		TriggerConfig: client.TriggerConfig{Periodic: &client.PeriodicTrigger{Schedule: "0 * * * *", Timezone: "UTC"}},
+		DAGConfig: client.DAGConfig{DAGID: name, Name: name, Nodes: []client.DAGNode{work}, Params: map[string]client.Param{
+			"city": {Type: client.ParamString, Default: json.RawMessage(`"Paris"`)},
+			"days": {Type: client.ParamInteger, Default: json.RawMessage(`7`)},
+		}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hour := time.Now().UTC().Truncate(time.Hour)
+	create := func(c *client.Client, conf string, out *bytes.Buffer) error {
+		return automationCommand(ctx, c, []string{"backfill", "create", auto.ID, "--from", hour.Add(-2 * time.Hour).Format(time.RFC3339), "--to", hour.Add(-time.Hour).Format(time.RFC3339), "--conf", conf}, out)
+	}
+	var out bytes.Buffer
+	var apiErr *client.APIError
+	if err := create(c2, `{"town":"Lyon"}`, &out); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || !strings.Contains(apiErr.Body, "town") {
+		t.Fatalf("a conf with an undeclared param: %v, want core's 400 naming it", err)
+	}
+	out.Reset()
+	if err := create(c1, `{"city": "Lyon"}`, &out); err != nil {
+		t.Fatal(err)
+	}
+	id, _, _ := strings.Cut(out.String(), " ")
+	if !strings.HasPrefix(id, "backfill_") || !strings.Contains(out.String(), `params {"city":"Lyon"}`) {
+		t.Fatalf("create said:\n%s", out.String())
+	}
+	out.Reset()
+	if err := automationCommand(ctx, c2, []string{"backfill", "show", id}, &out); err != nil || !strings.Contains(out.String(), `params {"city":"Lyon"}`) {
+		t.Fatalf("show said %v:\n%s", err, out.String())
+	}
+	runs, err := c2.Automation().ListRuns(ctx, auto.ID, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := 0
+	for _, r := range runs {
+		if r.TriggeredBy != "backfill" {
+			continue
+		}
+		made++
+		done, err := c2.Automation().WaitForRun(ctx, r.ID, client.WaitOpts{Timeout: 2 * time.Minute})
+		var params bytes.Buffer
+		if err != nil || done.Status != "completed" || json.Compact(&params, done.EventData) != nil || params.String() != `{"city":"Lyon","days":7}` {
+			t.Fatalf("run %s: %+v %v, want completed with the conf over the defaults", r.ID, done, err)
+		}
+	}
+	if made != 2 {
+		t.Fatalf("the backfill made %d runs, want 2", made)
 	}
 }
