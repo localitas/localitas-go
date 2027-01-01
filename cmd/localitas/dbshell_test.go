@@ -9,8 +9,37 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
 	client "github.com/localitas/localitas-go"
 )
+
+// A newline (ctrl+j), which a Return typed while the pager had the terminal
+// arrives as, is Return: it runs a complete line, and breaks an incomplete
+// statement onto its next line. A plain j is still a j.
+func TestShellModel_ANewlineIsReturn(t *testing.T) {
+	newline := tea.KeyPressMsg{Code: 'j', Mod: tea.ModCtrl}
+	model := func(typed string) shellModel {
+		m := newShellModel(&session{format: formatTable}, loadHistory(filepath.Join(t.TempDir(), "sql_history")), "")
+		m.input.SetValue(typed)
+		return m
+	}
+
+	next, _ := model(`\x`).Update(newline)
+	if m := next.(shellModel); !m.busy || m.input.Value() != "" {
+		t.Fatalf(`\x then a newline: busy %v, input %q; want it run`, m.busy, m.input.Value())
+	}
+
+	next, _ = model("SELECT 1").Update(newline)
+	if m := next.(shellModel); m.busy || m.input.Value() != "SELECT 1\n" {
+		t.Fatalf("an incomplete statement then a newline: busy %v, input %q; want the next line", m.busy, m.input.Value())
+	}
+
+	next, _ = model("SELECT ").Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	if m := next.(shellModel); m.busy || m.input.Value() != "SELECT j" {
+		t.Fatalf("a j: busy %v, input %q", m.busy, m.input.Value())
+	}
+}
 
 func TestParseMeta(t *testing.T) {
 	cases := []struct {

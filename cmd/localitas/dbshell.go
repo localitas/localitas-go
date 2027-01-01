@@ -229,6 +229,7 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.input, cmd = m.input.Update(msg)
 		return m, cmd
 	case tea.KeyPressMsg:
+		msg = newlineIsReturn(msg)
 		if m.busy && msg.String() == "ctrl+c" {
 			if m.cancel != nil {
 				m.cancel()
@@ -242,6 +243,18 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.key(msg)
 	}
 	return m, nil
+}
+
+// newlineIsReturn reads a newline (ctrl+j) as Return, as Readline's
+// accept-line takes "Newline or Return". A line typed while $PAGER or
+// $EDITOR had the terminal reaches the shell with a newline for its Return:
+// the terminal, back in its normal mode meanwhile, translates carriage
+// return to newline on input (termios ICRNL).
+func newlineIsReturn(k tea.KeyPressMsg) tea.KeyPressMsg {
+	if k.Code == 'j' && k.Mod == tea.ModCtrl {
+		return tea.KeyPressMsg{Code: tea.KeyEnter}
+	}
+	return k
 }
 
 // replay handles the keys typed while the shell was busy, after cmd.
