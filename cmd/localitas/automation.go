@@ -655,6 +655,14 @@ func printBackfill(out io.Writer, b *client.Backfill) {
 		fmt.Fprint(out, "  newest first")
 	}
 	fmt.Fprintln(out)
+	if len(b.Conf) > 0 {
+		var conf bytes.Buffer
+		if json.Compact(&conf, b.Conf) != nil {
+			conf.Reset()
+			conf.Write(b.Conf)
+		}
+		fmt.Fprintf(out, "  params %s\n", conf.String())
+	}
 	if p := b.Progress; p != nil {
 		fmt.Fprintf(out, "  %d slots: %d runs (%d queued, %d running, %d completed, %d failed), %d left to their runs\n", p.Slots, p.Made, p.Queued, p.Running, p.Completed, p.Failed, p.Skipped)
 	}
