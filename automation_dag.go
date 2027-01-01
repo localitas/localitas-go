@@ -349,8 +349,9 @@ type DAGConfig struct {
 	Description string    `json:"description"`
 	Nodes       []DAGNode `json:"nodes"`
 	// Params are what each run is given, by name: a run triggered by hand
-	// may set them (TriggerOptions.Conf), every other run takes their
-	// defaults. Tasks read them as {{params.<name>}}.
+	// (TriggerOptions.Conf) and a backfill's runs (BackfillRequest.Conf) may
+	// set them, every other run takes their defaults. Tasks read them as
+	// {{params.<name>}}, and so does a pubsub sensor's match.
 	Params map[string]Param `json:"params,omitempty"`
 	// Groups are the task groups with dependencies or a tooltip.
 	Groups []Group `json:"groups,omitempty"`

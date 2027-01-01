@@ -24,8 +24,11 @@ const (
 // automation's own max_active_runs (nil: core's default, 10; 0: no bound of
 // its own); Reverse runs the newest slot first. Conf sets some of the
 // automation's params for every run of the backfill (Airflow's
-// dag_run_conf), checked against them as a trigger's conf is: any value
-// that marshals to a JSON object.
+// dag_run_conf), checked against them as a trigger's conf is (a 400
+// *APIError naming what is wrong): any value that marshals to a JSON
+// object. Each run the backfill makes and each run it reprocesses stores
+// them; with no Conf its new runs take the defaults and the runs it
+// reprocesses keep their own.
 type BackfillRequest struct {
 	From          time.Time `json:"from"`
 	To            time.Time `json:"to"`

@@ -2,7 +2,11 @@ package client
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -40,6 +44,65 @@ func backfillRunsOf(t *testing.T, c *Client, automationID string) []AutomationRu
 		}
 	}
 	return out
+}
+
+// A backfill's conf through the SDK on the integration cluster: a conf its
+// params refuse is a 400 through node 2 and makes nothing; one they take,
+// through node 1, is kept on the backfill and stored on each run it makes,
+// read through node 2.
+func TestAutomationBackfill_ConfThroughTheSDK(t *testing.T) {
+	ctx := context.Background()
+	n1 := New(integNodeURL(t, 1)).WithToken(integToken)
+	n2 := New(integNodeURL(t, 2)).WithToken(integToken)
+	hour := time.Now().UTC().Truncate(time.Hour)
+	ran := newHeldEndpoint(t)
+	close(ran.release)
+	name := fmt.Sprintf("sdk_go_backfill_conf_%d", time.Now().UnixNano())
+	most := 30.0
+	node := HTTPNode("work", StrategyAnyNode, HTTPNodeSettings{URL: ran.url + "/work", Method: "POST", MaxRetries: Count(0), TimeoutMs: 600000,
+		Body: json.RawMessage(`{"city":"{{params.city}}","days":"{{params.days}}"}`)})
+	auto, err := n1.Automation().Create(ctx, CreateAutomationRequest{Name: name, TriggerType: "periodic", IsEnabled: true,
+		TriggerConfig: TriggerConfig{Periodic: &PeriodicTrigger{Schedule: "0 * * * *", Timezone: "UTC"}},
+		DAGConfig: DAGConfig{DAGID: name, Name: name, Nodes: []DAGNode{node}, Params: map[string]Param{
+			"city": {Type: ParamString, Default: json.RawMessage(`"Paris"`)},
+			"days": {Type: ParamInteger, Default: json.RawMessage(`7`), Maximum: &most},
+		}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = n1.do(context.Background(), "DELETE", "/apps/automation/api/automations/"+auto.ID, nil, nil)
+	})
+	from, to := hour.Add(-2*time.Hour), hour.Add(-time.Hour)
+
+	var apiErr *APIError
+	if _, err := n2.Automation().CreateBackfill(ctx, auto.ID, BackfillRequest{From: from, To: to, Conf: map[string]int{"days": 99}}); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || !strings.Contains(apiErr.Body, "days") {
+		t.Fatalf("a conf over the param's maximum: %v, want a 400 naming days", err)
+	}
+	if listed, err := n1.Automation().ListBackfills(ctx, auto.ID); err != nil || len(listed) != 0 {
+		t.Fatalf("a refused conf made backfills: %+v %v", listed, err)
+	}
+
+	b, err := n1.Automation().CreateBackfill(ctx, auto.ID, BackfillRequest{From: from, To: to, Conf: map[string]string{"city": "Lyon"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(compact(t, b.Conf)) != `{"city":"Lyon"}` {
+		t.Fatalf("the backfill keeps its conf as %s", b.Conf)
+	}
+	runs := backfillRunsOf(t, n2, auto.ID)
+	if len(runs) != 2 {
+		t.Fatalf("the backfill's runs: %+v", runs)
+	}
+	for _, r := range runs {
+		done, err := n2.Automation().WaitForRun(ctx, r.ID, WaitOpts{Timeout: 2 * time.Minute})
+		if err != nil || done.Status != "completed" || string(compact(t, done.EventData)) != `{"city":"Lyon","days":7}` {
+			t.Fatalf("run %s: %+v %v, want completed with the conf over the defaults", r.ID, done, err)
+		}
+	}
+	if got, err := n2.Automation().GetBackfill(ctx, b.ID); err != nil || string(compact(t, got.Conf)) != `{"city":"Lyon"}` {
+		t.Fatalf("the backfill read through node 2: %+v %v", got, err)
+	}
 }
 
 // A backfill through the SDK on the integration cluster: an hourly

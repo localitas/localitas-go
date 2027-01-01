@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -24,6 +25,9 @@ type ClusterSetting struct {
 	UpdatedAt      *time.Time      `json:"updated_at,omitempty"`
 	// Running is the value the node answering runs the key with.
 	Running json.RawMessage `json:"running"`
+	// Reached answers AwaitClusterSetting: whether the node runs the key
+	// with the value asked for.
+	Reached *bool `json:"reached,omitempty"`
 }
 
 // ClusterSettings is GET /api/cluster/settings.
@@ -58,6 +62,50 @@ func (c *Client) ClusterSetting(ctx context.Context, key string) (*ClusterSettin
 		return nil, err
 	}
 	return &out, nil
+}
+
+// settingWaitHold is how long core holds one wait for a setting before
+// answering that its node does not run the value yet: under core's 30 s
+// write timeout, as a wait for a run.
+const settingWaitHold = 25 * time.Second
+
+// AwaitClusterSetting returns key once the node answering runs it with
+// running, the JSON of the key's type, without polling: it asks core's long
+// poll (GET /api/cluster/settings/{key}?running=&timeout=), which answers as
+// soon as the node applies a change that makes it run the value, and asks
+// again each time core's hold passes, until the node runs it or ctx ends.
+// A set is answered once the cluster committed it; each node runs it once
+// it applied it. The value is compared as the node runs it: "1h" is the
+// "1h0m0s" it reports. An undeclared key is a 404, a value the key refuses
+// a 400. While core is not ready it waits for core as WaitForRun does.
+func (c *Client) AwaitClusterSetting(ctx context.Context, key string, running json.RawMessage) (*ClusterSetting, error) {
+	for {
+		hold := settingWaitHold
+		if deadline, ok := ctx.Deadline(); ok {
+			hold = min(hold, time.Until(deadline))
+		}
+		if hold <= 0 {
+			return nil, fmt.Errorf("wait for %s to run %s: %w", key, running, context.DeadlineExceeded)
+		}
+		var out ClusterSetting
+		path := clusterSettingPath(key) + "?" + url.Values{"running": {string(running)}, "timeout": {hold.String()}}.Encode()
+		err := c.do(ctx, http.MethodGet, path, nil, &out)
+		switch {
+		case err == nil && out.Reached != nil && *out.Reached:
+			return &out, nil
+		case err == nil && out.Reached == nil:
+			return nil, fmt.Errorf("wait for %s to run %s: core answered no reached: it does not wait for settings", key, running)
+		case err == nil:
+		case ctx.Err() != nil:
+			return nil, fmt.Errorf("wait for %s to run %s: %w", key, running, ctx.Err())
+		case notReady(err):
+			if err := c.waitToAskAgain(ctx, err); err != nil {
+				return nil, fmt.Errorf("wait for %s to run %s: %w", key, running, err)
+			}
+		default:
+			return nil, err
+		}
+	}
 }
 
 // SetClusterSetting makes value, the JSON of the key's type, what every
