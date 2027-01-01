@@ -63,3 +63,45 @@ func TestSettingsCommand_ListSetReset(t *testing.T) {
 		t.Fatalf("set without a value: %v", err)
 	}
 }
+
+// settings set --wait sets the value, then asks the node to answer once it
+// runs it and says what it runs; a --wait that is no duration, or a fourth
+// argument that is no --wait, is refused before anything is sent.
+func TestSettingsCommand_SetWaitsUntilTheNodeRunsIt(t *testing.T) {
+	var sent []string
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent = append(sent, r.Method+" "+r.URL.Path+" "+r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		s := client.ClusterSetting{Key: "core.supervise.check_interval", Running: json.RawMessage(`"10s"`)}
+		if r.Method == http.MethodGet && r.URL.Query().Has("running") {
+			reached := true
+			s.Running, s.Reached = json.RawMessage(`"1h0m0s"`), &reached
+		}
+		json.NewEncoder(w).Encode(s)
+	}))
+	defer core.Close()
+	c := client.New(core.URL).WithToken("lt_admin")
+	ctx := context.Background()
+
+	var out bytes.Buffer
+	if err := settingsCommand(ctx, c, []string{"set", "core.supervise.check_interval", `"1h"`, "--wait=5s"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 2 || sent[0] != "PUT /api/cluster/settings/core.supervise.check_interval " || !strings.HasPrefix(sent[1], "GET /api/cluster/settings/core.supervise.check_interval running=%221h%22&timeout=") {
+		t.Fatalf("set --wait sent %q", sent)
+	}
+	if !strings.Contains(out.String(), "Set core.supervise.check_interval for every node.") || !strings.Contains(out.String(), `This node runs it: "1h0m0s"`) {
+		t.Fatalf("set --wait said:\n%s", out.String())
+	}
+
+	sent = nil
+	for _, bad := range []string{"--wait=soon", "--wait=0s", "--nope"} {
+		err := settingsCommand(ctx, c, []string{"set", "core.supervise.check_interval", `"1h"`, bad}, &out)
+		if err == nil || len(sent) != 0 {
+			t.Fatalf("set %s: %v, sent %q", bad, err, sent)
+		}
+		if bad == "--nope" && !errors.Is(err, errSettingsUsage) {
+			t.Fatalf("set %s: %v, want usage", bad, err)
+		}
+	}
+}
