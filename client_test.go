@@ -7,27 +7,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
 )
-
-func TestDefaultCoreURL_UsesCoreURLEnv(t *testing.T) {
-	t.Setenv("CORE_URL", "http://host.docker.internal:9090")
-	if u := DefaultCoreURL(); u != "http://host.docker.internal:9090" {
-		t.Fatalf("DefaultCoreURL = %s, want the CORE_URL core injected", u)
-	}
-}
-
-func TestDefaultCoreURL_NeverGuesses(t *testing.T) {
-	t.Setenv("CORE_URL", "")
-	t.Setenv("LOCALITAS_HOME", t.TempDir())
-	if u := DefaultCoreURL(); u != "" {
-		t.Fatalf("DefaultCoreURL without CORE_URL = %q, want none rather than a guess", u)
-	}
-}
 
 func TestIsContainer_NonLinux(t *testing.T) {
 	if runtime.GOOS == "linux" {
@@ -35,25 +18,6 @@ func TestIsContainer_NonLinux(t *testing.T) {
 	}
 	if isContainer() {
 		t.Fatal("expected false on non-linux host")
-	}
-}
-
-func TestTokenFromConfig_ReadsCoresConfig(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config-core.yaml")
-	os.WriteFile(path, []byte("core:\n  auth:\n    api_token: lt_from_config\n"), 0600)
-	if token := TokenFromConfig(path); token != "lt_from_config" {
-		t.Fatalf("expected lt_from_config, got %q", token)
-	}
-}
-
-func TestDefaultToken_MissingFile(t *testing.T) {
-	t.Setenv("LOCALITAS_API_TOKEN", "")
-	t.Setenv("LOCALITAS_HOME", "")
-	t.Setenv("HOME", t.TempDir())
-
-	token := DefaultToken()
-	if token != "" {
-		t.Fatalf("expected empty token, got %q", token)
 	}
 }
 

@@ -24,7 +24,6 @@ import (
 
 func TestDefault_WithoutCoreURLFailsClearly(t *testing.T) {
 	t.Setenv("CORE_URL", "")
-	t.Setenv("LOCALITAS_HOME", t.TempDir())
 	t.Setenv("LOCALITAS_API_TOKEN", "lt_app")
 	_, err := Default()
 	if !errors.Is(err, ErrNoCoreURL) || !strings.Contains(err.Error(), "CORE_URL") {
@@ -34,7 +33,6 @@ func TestDefault_WithoutCoreURLFailsClearly(t *testing.T) {
 
 func TestDefault_WithoutTokenFailsClearly(t *testing.T) {
 	t.Setenv("CORE_URL", "http://core.test:1234")
-	t.Setenv("LOCALITAS_HOME", t.TempDir())
 	t.Setenv("LOCALITAS_API_TOKEN", "")
 	if _, err := Default(); err == nil || !strings.Contains(err.Error(), "LOCALITAS_API_TOKEN") {
 		t.Fatalf("Default() without a token = %v, want an error naming LOCALITAS_API_TOKEN", err)
@@ -75,9 +73,7 @@ func TestDefault_UsesCoreURLAndToken(t *testing.T) {
 // A client with no core address fails every call with the same clear error,
 // never a request to a guessed or relative address.
 func TestNoCoreURL_EveryCallFailsClearly(t *testing.T) {
-	t.Setenv("CORE_URL", "")
-	t.Setenv("LOCALITAS_HOME", t.TempDir())
-	c := New(DefaultCoreURL()).WithToken("lt_app")
+	c := New("").WithToken("lt_app")
 	if _, err := c.ListDatabases(context.Background()); !errors.Is(err, ErrNoCoreURL) {
 		t.Fatalf("call with no core URL = %v, want ErrNoCoreURL", err)
 	}

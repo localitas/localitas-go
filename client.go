@@ -6,9 +6,9 @@
 // the upstream reverse proxy.
 //
 // Quick start, in any app, container or native: core sets CORE_URL and
-// LOCALITAS_API_TOKEN for every app it starts, and writes both to core.env
-// in its home (~/.localitas, or $LOCALITAS_HOME) for the other processes of
-// its machine, such as an app launchd runs:
+// LOCALITAS_API_TOKEN for every app it starts, and a person runs any other
+// process with `localitas run -- <cmd>`, which sets both from the node's
+// config:
 //
 //	c, err := client.Default()
 //	secrets, _ := c.VaultGetSecrets(ctx, "my-credential-id")
@@ -39,17 +39,15 @@ import (
 )
 
 // ErrNoCoreURL is the error of Default, and of every call of a client that
-// was given no core URL, when neither the environment nor the core's home
-// says where core is.
-var ErrNoCoreURL = errors.New("CORE_URL is not set: core sets it for every app it starts and writes it to " + CoreEnvFile + " in its home ($" + HomeVar + ", else ~/.localitas) for the other processes of its machine; outside core pass the URL to client.New")
+// was given no core URL, when the environment does not say where core is.
+var ErrNoCoreURL = errors.New("CORE_URL is not set: core sets it for every app it starts; run any other process with `localitas run -- <cmd>`, which sets it from the node's config, or pass the URL to client.New")
 
 // Default is the client of an app: core's URL (CORE_URL) and the app's API
-// token (LOCALITAS_API_TOKEN), each from the environment, which core sets
-// for every app it starts (containers, FaaS functions), else from the
-// core.env core writes in its home for the processes of its machine
-// (natively run apps, tools). It fails, naming the variable and the file,
-// when either is missing or the URL is not an http(s) URL; it never
-// guesses an address.
+// token (LOCALITAS_API_TOKEN), from the environment alone, which core sets
+// for every app it starts (containers, FaaS functions, its install's
+// components) and `localitas run` sets for any other process. It fails,
+// naming the variable, when either is missing or the URL is not an
+// http(s) URL; it never guesses an address and reads no file.
 func Default() (*Client, error) {
 	s := resolveCore()
 	base, err := s.checkedURL()
@@ -57,51 +55,23 @@ func Default() (*Client, error) {
 		return nil, err
 	}
 	if s.token == "" {
-		return nil, fmt.Errorf("%s is not set: core sets it for every app it starts and writes it to %s for the other processes of its machine; outside core pass a token to WithToken", TokenVar, s.file)
+		return nil, fmt.Errorf("%s is not set: core sets it for every app it starts; run any other process with `localitas run -- <cmd>`, which sets it from the node's config, or pass a token to WithToken", TokenVar)
 	}
 	return New(base).WithToken(s.token), nil
 }
 
-// DefaultToken is the API token Default uses (LOCALITAS_API_TOKEN, else
-// the home's core.env), or "" when there is none.
-func DefaultToken() string {
-	return resolveCore().token
-}
+// BaseURL is the core URL the client calls.
+func (c *Client) BaseURL() string { return c.baseURL }
 
-// TokenFromConfig reads the API token from the given config file path.
-func TokenFromConfig(path string) string {
-	return readAPITokenFromConfig(path)
-}
-
-func readAPITokenFromConfig(path string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
+// Token is the bearer token the client sends as it is now, "" when it has
+// none.
+func (c *Client) Token() string {
+	if c.token == nil {
 		return ""
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "api_token:") {
-			val := strings.TrimPrefix(trimmed, "api_token:")
-			val = strings.TrimSpace(val)
-			val = strings.Trim(val, "\"'")
-			if strings.HasPrefix(val, "lt_") {
-				return val
-			}
-		}
-	}
-	return ""
-}
-
-// DefaultCoreURL is the core URL Default uses (CORE_URL, else the home's
-// core.env), or "" when there is none or it is not an http(s) URL: a
-// client given "" fails every call with ErrNoCoreURL instead of guessing
-// where core is.
-func DefaultCoreURL() string {
-	u, err := resolveCore().checkedURL()
-	if err != nil {
-		return ""
-	}
-	return u
+	c.token.mu.Lock()
+	defer c.token.mu.Unlock()
+	return c.token.value
 }
 
 func isContainer() bool {
